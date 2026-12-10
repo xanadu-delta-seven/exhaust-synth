@@ -216,7 +216,7 @@ class EngineDSP {
       // exhaust
       engine: 0, primary: 0.85, uel: 0.05, spread: 0, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, turbine: 0,
       // listening
-      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
+      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2,
@@ -231,10 +231,14 @@ class EngineDSP {
     this.ang = new Float64Array(8); this.side = new Int8Array(8); this.dlen = new Float64Array(8); this.dpat = new Float64Array(8);
     this.lastU = new Float64Array(8);
     this.evT = new Float64Array(8).fill(9); this.evA = new Float64Array(8);
-    this.evW = new Float64Array(8).fill(0.005); this.evR = new Float64Array(8).fill(0.001);
+    this.evW = new Float64Array(8).fill(0.005); this.evD = new Float64Array(8).fill(0.02); this.evS = new Float64Array(8).fill(0.01); this.brM = [0, 0]; this.brH = [0, 0, 0, 0]; this.brL = [0, 0]; this.bkSm = [0, 0]; this.evR = new Float64Array(8).fill(0.001);
     this.pend = new Float64Array(8).fill(-1);
     this.bias = new Float64Array(8); this.offs = new Float64Array(8);
     for (let k = 0; k < 8; k++) { this.bias[k] = this.rnd(); this.offs[k] = 0.5 + 0.5 * this.rnd(); }
+    // idle bark: each cylinder's crack is consistently a little louder or softer than its neighbours'
+    this.barkCyl = new Float64Array(8); this.barkA = new Float64Array(8); this.bkEnv = [0, 0];
+    for (let k = 0; k < 8; k++) this.barkCyl[k] = Math.exp(0.45 * this.rnd());
+    this.bkHp = [new Bq().set('hp', 650, 0.7, 0, sr), new Bq().set('hp', 650, 0.7, 0, sr)]; this.bkLp = [new Bq().set('lp', 3200, 0.7, 0, sr), new Bq().set('lp', 3200, 0.7, 0, sr)];
     this.tb1 = [0, 0]; this.tb2 = [0, 0];
     this.setEngine(0);
     this.dev = 0; this.devI = 0; this.hunt = 0; this.huntTo = 0; this.huntClock = 0;
@@ -282,7 +286,7 @@ class EngineDSP {
       this.nc = 8; this.turbo = 0;
       for (let k = 0; k < 8; k++) { const c = order[k]; this.ang[k] = k / 8; this.side[k] = c % 2 ? 0 : 1; this.dlen[k] = 0; this.dpat[k] = (3 - Math.floor((c - 1) / 2)) / 3; }   // front cylinders furthest from a rear outlet
     }
-    for (let k = 0; k < 8; k++) { let u = this.cyc - this.ang[k]; u -= Math.floor(u); this.lastU[k] = u; this.evT[k] = 9; this.pend[k] = -1; }
+    for (let k = 0; k < 8; k++) { let u = this.cyc - this.ang[k]; u -= Math.floor(u); this.lastU[k] = u; this.evT[k] = 9; this.pend[k] = -1; this.evD[k] = 0.02; }
     this.engType = t;
   }
 
@@ -309,6 +313,7 @@ class EngineDSP {
     this.mfFc = [190, 320, 120, 900][t] || 300;
     this.mfLeak = [0.06, 0.11, 0.03, 0.3][t];
     this.mfType = t;
+    this.mfBark = [0.7, 1, 0.35, 1.6][t] || 1;   // how much of the crack each muffler type lets through
   }
 
   // Manifold pressure (bar, absolute-ish). Closed throttle: a cammed idle pulls poor vacuum, and the
@@ -336,10 +341,12 @@ class EngineDSP {
     // Exhaust pulse size follows cylinder pressure at valve opening, which tracks manifold pressure.
     const map = this.mapAt(rpm, ld);
     this.evA[k] = map * m * this.sideAmp[this.side[k]] * this.trimMul;
+    this.barkA[k] = p.bark * map * Math.min(1.6, m) * this.barkCyl[k] * (0.55 + 0.9 * this.u01()) * idleF * idleF;   // gone by ~2,000 rpm, before it can turn into hiss
     const run = p.primary + (this.side[k] ? p.uel : 0) + this.dlen[k] + p.spread * 0.55 * this.dpat[k];
     const jm = p.jit * (1.5 + 4 * p.cam) * (0.3 + 0.7 * idleF), jd = jm * this.u01() * 2;   // 0..2·jm degrees of crank
     this.evT[k] = -run / this.cHot - this.offs[k] * 0.0004 - jd / (6 * rpm);
     const rev = 60 / rpm;
+    this.evD[k] = 0.5 * rev; this.evS[k] = p.softW * rev;
     this.evW[k] = 0.17 * rev + 0.0006;
     this.evR[k] = this.evW[k] * Math.max(0.08, 0.45 - 0.3 * Math.min(1, map / 1.6) - 0.2 * p.chop * idleF) * (1 + p.unsteady * 0.25 * this.rnd());   // spark timing never quite repeats
     this.pend[k] = 0.72 * rev;
@@ -372,12 +379,15 @@ class EngineDSP {
     // pipe ring: the exhaust is a stopped pipe. The valve end is closed for most of the cycle (reflects in phase), the
     // tailpipe end is open (reflects inverted), so the system rings on odd modes only, c/4L, 3c/4L, 5c/4L..., like a
     // stopped organ pipe. The open end reflects low notes almost completely, so they hum on between firings.
-    const fcL = 250 + 1550 * p.ringTone;
+    const flowH = 0.35 * p.flow, aBrM = 1 - Math.exp(-TAU * 8 / sr), aBrH = 1 - Math.exp(-TAU * 45 / sr), aBrL = 1 - Math.exp(-TAU * 480 / sr);
+    const fcL = 250 + 1550 * p.ringTone, aBk = Math.exp(-1 / ((0.002 + 0.01 * p.barkTone) * sr)), aBkS = 1 - Math.exp(-1 / ((0.0012 + 0.005 * p.barkTone) * sr));
     const aP = 1 - Math.exp(-TAU * 3500 / sr), aM = 1 - Math.exp(-TAU * fcL / sr), aH = 1 - Math.exp(-TAU * 250 / sr);
     const aT = 1 / (1 + TAU * p.turbLo / sr), aRad = 1 / (1 + TAU * 1800 / sr), aMf = 1 - Math.exp(-TAU * this.mfFc / sr), aCab = 1 - Math.exp(-TAU * 100 / sr), aFw = 1 - Math.exp(-TAU * 900 / sr);
-    const kB = TAU * 150 / sr, kC = 1 - Math.exp(-TAU * 2500 / sr), aNf = 1 - Math.exp(-TAU * 190 / sr), aNh = 1 - Math.exp(-TAU * p.nearHp / sr);
+    const kB = TAU * 150 / sr, kC = 1 - Math.exp(-TAU * 2500 / sr), aNf = 1 - Math.exp(-TAU * p.nearLp / sr), aNh = 1 - Math.exp(-TAU * p.nearHp / sr);
     // block-rate values
     const ld0 = this.load, rpm0 = this.rpmS, rpmN = Math.min(1, rpm0 / 6500);
+    const brF = 0.25 + 0.75 * Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 2200));   // breath is an idle and low-speed thing; at speed the tone takes over
+    this.brF = brF;
     // turbine: smears and soaks up pulse energy; near full boost the wastegate lets some pulses bypass it
     const tdmp = p.turbine, aTb = 1 - Math.exp(-TAU * (1200 - 900 * tdmp) / sr);
     const wg = tdmp * 0.35 * Math.max(0, Math.min(1, (ld0 * ld0 * this.spool(rpm0) - 0.8) / 0.2));
@@ -417,7 +427,7 @@ class EngineDSP {
     const idleB = Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 1300)) * Math.max(0, 1 - ld0 / 0.3);
     const aD = 1 - Math.exp(-TAU * (180 + 1500 * Math.pow(sharp, 1.5) + 300 * rpmN + 1100 * p.chop * idleB) / sr);
     const aTl = 1 - Math.exp(-TAU * p.turbHi / sr);
-    const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * sharp * sharp, view = p.view | 0;
+    const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * (sharp * sharp + p.chuff * idleB), view = p.view | 0;
     const inLv = p.intake * Math.pow(ld0, 1.5) * (0.15 + rpmN) * 0.9;
     if (this.prevLoad > 0.3 && ld0 < 0.1) this.tLift = 0; else this.tLift += n * dt;
     this.prevLoad = ld0;
@@ -464,10 +474,20 @@ class EngineDSP {
         this.lastU[k] = u;
         const t = this.evT[k] + dt; this.evT[k] = t;
         const r = this.evR[k], w = this.evW[k];
+        if (t >= 0 && t - dt < 0 && this.barkA[k] > 0) this.bkEnv[this.side[k]] += this.barkA[k];
         if (t >= 0 && t < r + 14 * w) {
           let s;
+          // soft: by the time a pulse reaches the tailpipe the pipes and mufflers have rounded it into a swell that rises
+          // about as fast as it falls; blended with the sharp blowdown shape
+          const Wp = this.evS[k], sym = t < Wp ? Math.pow(Math.sin(Math.PI * t / Wp), 2) * 1.6 : 0;
           if (t < r) s = 0.5 - 0.5 * Math.cos(Math.PI * t / r);
-          else { const x = t - r; s = 0.82 * Math.exp(-x / (0.42 * w)) + 0.18 * Math.exp(-x / (2.6 * w)); }
+          else {
+            const x = t - r; s = 0.82 * Math.exp(-x / (0.42 * w)) + 0.18 * Math.exp(-x / (2.6 * w));
+            // displacement phase: after the blowdown the piston pushes the rest of the gas out over about half a turn,
+            // so the flow never stops between firings; it swells and ebbs (wind) rather than hitting and dying (drum)
+            const D = this.evD[k]; if (x < D) s += flowH * Math.sin(Math.PI * x / D);
+          }
+          s = s * (1 - p.soft) + sym * p.soft;
           if (this.side[k]) sR += this.evA[k] * s; else sL += this.evA[k] * s;
         }
         if (this.pend[k] > 0) { this.pend[k] -= dt; if (this.pend[k] <= 0) this.clickIn += p.mech * (0.5 + 0.5 * this.u01()); }
@@ -491,7 +511,12 @@ class EngineDSP {
         const nz = this.rnd() * raw * turb * this.gustMul;
         const th = aT * (this.tHp[2 * b + 1] + nz - this.tHp[2 * b]); this.tHp[2 * b] = nz; this.tHp[2 * b + 1] = th;
         this.tLp[b] += (th - this.tLp[b]) * aTl;
-        let x = this.dc[b].run(src + this.tLp[b]);
+        this.brM[b] += (Math.abs(raw) - this.brM[b]) * aBrM;
+        // (it grows more slowly than the flow, and stays low-pitched, so at speed it adds body rather than hiss)
+        const bn = this.rnd() * (0.5 * this.brM[b] + 0.5 * Math.abs(raw)) / (1 + 1.5 * this.brM[b]) * p.breath * 1.1 * this.brF;
+        this.brH[2 * b] += (bn - this.brH[2 * b]) * aBrH; const bh = bn - this.brH[2 * b];
+        this.brL[b] += (bh - this.brL[b]) * aBrL; this.brH[2 * b + 1] += (this.brL[b] - this.brH[2 * b + 1]) * aBrL;
+        let x = this.dc[b].run(src + this.tLp[b] + this.brH[2 * b + 1]);
         // long-tube primaries: open-ended at the collector, so the reflection comes back inverted
         const d = this.dlP[b].get(b ? Dp1 : Dp0); this.lpP[b] += (d - this.lpP[b]) * aP;
         const yp = x - 0.38 * this.lpP[b]; this.dlP[b].put(yp);
@@ -524,6 +549,11 @@ class EngineDSP {
         // tailpipe radiation: pressure follows the rate of change of flow below ~1.8 kHz
         const rr = aRad * (this.rad[2 * b + 1] + z - this.rad[2 * b]); this.rad[2 * b] = z; this.rad[2 * b + 1] = rr;
         outs[b] = b && cross !== 3 ? rr * 0.92 : rr;
+        if (this.bkEnv[b] > 1e-6 || this.bkSm[b] > 1e-6) {
+          this.bkSm[b] += (this.bkEnv[b] - this.bkSm[b]) * aBkS;
+          const bz = this.bkLp[b].run(this.bkHp[b].run(this.rnd() * this.bkSm[b]));
+          outs[b] += bz * 0.06 * this.mfBark; this.bkEnv[b] *= aBk;
+        }
         // the pulsing jet itself: close to the tailpipe (and through the ground and body) the low end does not fall
         // away the way far-field radiation does, which is where most of the felt burble lives
         this.nf1[b] += (z - this.nf1[b]) * aNf; this.nf2[b] += (this.nf1[b] - this.nf2[b]) * aNf;
@@ -560,11 +590,13 @@ class EngineDSP {
       if (view) {
         // behind the car, a few metres back: two tailpipes, slightly apart
         const dly = 0.0003 * sr;
-        const nk = p.near * p.nearK, n0 = outs[0] + nk * this.nfo[0], n1 = outs[1] + 0.45 * nk * this.nfo[1];
+        // pos 1: off to the left, close to the near tailpipe (one bank dominates: lumpy). pos 0: centred behind, both pipes equal.
+        const ac = 1 - Math.max(0, Math.min(1, p.pos));
+        const nk = p.near * p.nearK, n0 = outs[0] + nk * this.nfo[0], n1 = outs[1] + (0.45 + 0.55 * ac) * nk * this.nfo[1];
         this.dlN.put(n1);
-        const far = this.dlN.get(dly * 2.5);
-        oL = this.subHp[0].run(this.gnd[0].run(n0 + 0.35 * far)) * exG;
-        oR = this.subHp[1].run(this.gnd[1].run(0.55 * n0 + 0.65 * far)) * exG;
+        const far = this.dlN.get(Math.max(1, dly * (2.5 - 2.2 * ac)));
+        oL = this.subHp[0].run(this.gnd[0].run((1 - 0.3 * ac) * n0 + (0.35 + 0.45 * ac) * far)) * exG;
+        oR = this.subHp[1].run(this.gnd[1].run((0.55 + 0.25 * ac) * n0 + (0.65 + 0.15 * ac) * far)) * exG;
         const extra = intake * inG + mech * mcG * 0.6 + fx * 0.08 + ck * 0.15;
         oL += extra; oR += extra;
       } else {
@@ -974,6 +1006,8 @@ class Gearbox {
     { g: 'engine', id: 'idle', label: 'Idle speed', min: 600, max: 1200, step: 10, def: 950, fmt: v => v + ' rpm' },
     { g: 'engine', id: 'cam', label: 'Cam lumpiness', min: 0, max: 1, step: 0.01, def: 0.8, fmt: v => v.toFixed(2), hint: 'Overlap at idle: misfire-like weak burns, cycle-to-cycle spread, the crank hunting. Fades out above about 2,200 rpm and under load.' },
     { g: 'engine', id: 'chop', label: 'Idle chop', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => v.toFixed(2), hint: 'How sharply each firing cracks at idle. With the throttle shut, a cammed engine’s exhaust pulses still leave the valve steep-fronted, so the idle is choppy rather than a soft thud.' },
+    { g: 'engine', id: 'bark', label: 'Idle bark', min: 0, max: 3, step: 0.01, def: 0.4, fmt: v => v.toFixed(2), hint: 'The bright crack each firing makes as the pulse leaks through the mufflers, a little uneven from cylinder to cylinder. Strongest at idle; it fades out as revs and load rise so it never turns into hiss.' },
+    { g: 'engine', id: 'barkTone', label: 'Bark length', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => (2 + 10 * v).toFixed(0) + ' ms', hint: 'How long each crack lasts. Short is a sharp tick, long is a fuller blat.' },
     { g: 'engine', id: 'jit', label: 'Firing jitter', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Uneven burns speed the crank up and slow it down, so firings land a few degrees early or late. At idle that smears the note into a wobbling burble instead of a steady buzz.' },
     { g: 'engine', id: 'cv', label: 'Combustion spread', min: 0, max: 0.3, step: 0.01, def: 0.06, fmt: v => '±' + Math.round(v * 100) + ' %', hint: 'Baseline variation from one firing to the next, at every speed.' },
     { g: 'engine', id: 'boost', label: 'Peak boost', min: 0, max: 1, step: 0.01, def: 0.6, fmt: psi, hint: 'Bigger, sharper exhaust pulses at full load.' },
@@ -985,6 +1019,10 @@ class Gearbox {
     { g: 'exhaust', id: 'spread', label: 'Manifold runner spread', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'Cast log manifolds: the front cylinders’ pulses travel further to the outlet and the cylinders fill less evenly, so the beat gets lumpier and rougher. Zero for tuned headers.' },
     { g: 'exhaust', id: 'ring', label: 'Pipe ring', min: 0, max: 1, step: 0.01, def: 0.65, fmt: v => v.toFixed(2), hint: 'The exhaust behaves like a stopped organ pipe: closed at the valves, open at the tailpipe, so it rings on odd notes only (the hollow sound). This is how strongly each pulse bounces back from the closed end. Heavy flow weakens it on its own.' },
     { g: 'exhaust', id: 'ringTone', label: 'Ring brightness', min: 0, max: 1, step: 0.01, def: 0.75, fmt: v => v.toFixed(2), hint: 'How far up the pipe’s notes keep ringing. Low: just a deep hum. High: a hollow, reedy buzz on top.' },
+    { g: 'exhaust', id: 'flow', label: 'Gas flow between firings', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'After each blowdown the piston keeps pushing gas out for about half a turn, so the flow never fully stops between firings.' },
+    { g: 'exhaust', id: 'breath', label: 'Breath', min: 0, max: 2, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'Turbulence that rides on the moving gas, low and soft, so the pipes sound blown like a wind instrument rather than struck like a drum.' },
+    { g: 'exhaust', id: 'soft', label: 'Pulse rounding', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'By the time a pulse reaches the tailpipe, the pipes and mufflers have rounded it into a swell that rises about as fast as it falls. Zero keeps the sharp blowdown hit.' },
+    { g: 'exhaust', id: 'softW', label: 'Pulse width', min: 0.08, max: 0.3, step: 0.005, def: 0.18, fmt: v => Math.round(v * 360) + '° of crank', hint: 'How long each rounded pulse lasts. Wider runs the firings together into one continuous note.' },
     { g: 'exhaust', id: 'cross', label: 'Crossover', def: 1, opts: [[0, 'None, true dual'], [1, 'H-pipe'], [2, 'X-pipe'], [3, 'Single pipe']], hint: 'How much the two sides mix. Less mixing keeps each side’s uneven pulses, the burble.' },
     { g: 'exhaust', id: 'turbine', label: 'Turbine damping', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'How much a turbo smooths and soaks up the pulses before the downpipe. Zero means no turbo in the path.' },
     { g: 'exhaust', id: 'pipe', label: 'Pipe length to tailpipe', min: 1.5, max: 4, step: 0.05, def: 2.4, fmt: v => v.toFixed(2) + ' m', hint: 'Sets the pipe’s note: about 500 ÷ (4 × length) Hz, so 2.4 m hums near 50 Hz. Also where it drones. With two pipes, the right one runs 17 % longer, as real routing does.' },
@@ -1025,13 +1063,16 @@ class Gearbox {
     { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: set it for part-throttle driving. Holding the big pedal button floors it; at zero, letting go brakes.' },
     { g: 'listen', id: 'volume', label: 'Volume', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => Math.round(v * 100) + ' %' },
     { g: 'listen', id: 'exhaust', label: 'Exhaust level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Balance against the whine.' },
+    { g: 'listen', id: 'pos', label: 'Where you stand behind the car', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v < 0.2 ? 'centred' : v > 0.8 ? 'by one tailpipe' : v.toFixed(2), hint: 'Centred hears both banks equally, so their uneven beats cancel into a smooth, big-block note (like most videos shot from behind). Next to one tailpipe you hear mostly one bank: lumpier, more burble.' },
     { g: 'listen', id: 'near', label: 'Tailpipe low end', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Behind the car only: the low thump of the exhaust jet close to the tailpipes and through the ground, where most of the burble lives. Turn it down if your sub struggles.' },
+    { g: 'listen', id: 'nearLp', label: 'Tailpipe thump tone', min: 80, max: 300, step: 1, def: 190, fmt: v => v + ' Hz', hint: 'Behind the car only: how high the close-up low end reaches. Lower is rounder, higher is punchier.' },
     { g: 'listen', id: 'shell', label: 'Pipe and floor rumble', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: low end that arrives through the hangers and floor rather than through the air.' },
     { g: 'listen', id: 'vib', label: 'Engine vibration', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: the firing beat that comes through the engine mounts and body, strongest under load.' },
     { g: 'listen', id: 'cabinNoise', label: 'Road and wind noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only, scaled by road speed in Drive.' },
     { g: 'listen', id: 'cabin', label: 'Whine cabin filter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => (cabinHz(v) / 1000).toFixed(1) + ' kHz' }
   ];
-  const ENGINES = [{ blower: 'GT500 TVS, matched', lim: 6500, shift: 6300, nc: 8, presets: {
+  const ENGINES = [{ blower: 'No blower', lim: 6500, shift: 6300, nc: 8, presets: {
+    'Muscle car idle (’68 Hemi)': { idle: 765, cam: 1, chop: 1.0, jit: 2.0, cv: 0.035, unsteady: 0.8, boost: 0.73, intake: 1, mech: 0, primary: 0.75, uel: 0.24, spread: 0.46, ring: 0.46, ringTone: 0.75, cross: 0, pipe: 2.21, muffler: 3, rasp: 0.44, turb: 0.35, crackle: 0, bark: 0.63, barkTone: 0.86, flow: 0.33, breath: 1.01, soft: 0.7, softW: 0.139, pos: 0, near: 0.3, nearLp: 231, shell: 0.5 },
     'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5 },
     'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5 },
     'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5 },
@@ -1047,6 +1088,7 @@ class Gearbox {
   } }];
   for (const k in ENGINES[0].presets) ENGINES[0].presets[k] = Object.assign({ uel: 0.05, turbine: 0 }, ENGINES[0].presets[k]);
   for (const e of ENGINES) for (const k in e.presets) if (!('spread' in e.presets[k])) e.presets[k].spread = 0;
+  ENGINES.forEach((e, i) => { for (const k in e.presets) e.presets[k] = Object.assign({ bark: i ? 0 : 0.4, barkTone: 0.6, flow: 0, breath: 0, soft: 0, softW: 0.18, nearLp: 190 }, e.presets[k]); });
   const BLOWER = {
     'GT500 TVS, matched': { whine: 1, lobes: 4, ratio: 2.79, fund: 1, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.5, size: 1, reso: 0.4, cabin: 0.5 },
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
@@ -1102,7 +1144,7 @@ class Gearbox {
   let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
-  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'near', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
     'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
@@ -1500,7 +1542,7 @@ class Gearbox {
     setTimeout(() => { $('copy').textContent = 'Copy settings'; }, 2500);
   });
   setMode('drive');
-  setEngine(S.engine, false);
+  setEngine(S.engine, Object.keys(saved).length === 0);   // first visit: start from the engine's reference preset
   setView(S.view);
   requestAnimationFrame(frame);
 }
