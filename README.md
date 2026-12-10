@@ -34,6 +34,7 @@ Click **Start audio** first. Browsers won't play sound until you interact with t
 2. iPhone Safari has no Web Bluetooth, so open the page in **Bluefy** (a free browser with Web Bluetooth). On a computer or Android phone, Chrome or Edge work.
 3. Plug the adapter in, switch the car on, choose **Car → Connect adapter**, and pick the adapter.
 4. With the phone on CarPlay, the sound plays through the car's speakers. On iPhone, turn silent mode off.
+5. Keep the page on screen (the phone pauses background pages and the adapter drops). Tap **Dark screen** while driving: a black screen costs an OLED phone almost nothing, so it runs cooler. Bluefy's "Low Data Mode" notice doesn't affect the page, which needs the internet only to load.
 
 The adapter is polled for engine speed and accelerator position, and the synth predicts ahead to hide the adapter's lag. **Car mode only reads data; it never writes to the car.** Keep your eyes on the road and set the volume before you drive.
 

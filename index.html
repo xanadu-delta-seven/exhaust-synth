@@ -52,6 +52,11 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     #pedal .lbl { position: relative; pointer-events: none; }
     #pedal.down { border-color: var(--accent); }
     #pedal:disabled { opacity: .4; cursor: default; }
+    #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #4a4f55; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; user-select: none; -webkit-user-select: none; }
+    #dark[hidden] { display: none; }
+    #dark .dk-rpm { font: 600 64px/1 var(--font-display); color: #6b5a50; }
+    #dark .dk-sub { font: 400 15px/1.3 var(--font-body); }
+    #dark p { position: absolute; bottom: 28px; margin: 0; font: 400 13px/1 var(--font-body); color: #33383d; }
     .gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
     .gauges div { display: flex; flex-direction: column; gap: 2px; }
     .gauges dt { color: var(--muted); font-size: 13px; }
@@ -129,6 +134,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
         <div class="row seg">
           <button id="carConnect" type="button">Connect adapter</button>
           <button id="carSim" type="button">Simulated car</button>
+          <button id="darkBtn" type="button">Dark screen</button>
         </div>
         <p class="hint" id="carStatus" aria-live="polite">Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or in Bluefy on iPhone.</p>
         <dl class="gauges">
@@ -171,6 +177,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     <p class="hint">Everything the model needs, so a tuned sound can move to an embedded board later. The blower presets are the ones fitted to your Mini, GT500 and Interceptor clips. The engine presets for both the LS and the EJ are first-principles starting points, not fits to recordings yet.</p>
   </section>
 </main>
+<div id="dark" hidden role="button" aria-label="Dark screen. Tap to show the controls."><div class="dk-rpm" id="dkRpm">&ndash;</div><div class="dk-sub" id="dkSub"></div><p>Tap to show the controls</p></div>
 
 <script id="dsp">
 /*DSP-START*/
@@ -1277,7 +1284,7 @@ class Gearbox {
   // iOS mutes Web Audio in silent mode. Asking for the "playback" session fixes that on a top-level page; inside a
   // cross-origin frame iOS ignores the request, so a silent media track also plays to move audio onto the media channel.
   const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  let unlock = null, path = '';
+  let unlock = null, path = '', dspLoad = null;
   function mediaOn() {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
     try {
@@ -1295,6 +1302,7 @@ class Gearbox {
     const el = $('audioStatus');
     if (!ctx) { el.textContent = 'Audio is off.'; return; }
     let t = 'Audio ' + (ctx.state === 'running' ? 'running' : ctx.state) + ', ' + path + ', ' + Math.round(ctx.sampleRate / 100) / 10 + ' kHz.';
+    if (dspLoad != null && ctx.state === 'running') t += ' Engine model load ' + Math.round(dspLoad * 100) + ' %' + (dspLoad > 0.6 ? ', close to the limit: expect crackles.' : '.');
     if (IOS) t += ' On iPhone, if you hear nothing, turn off silent mode and turn the volume up.';
     el.textContent = t;
   }
@@ -1330,18 +1338,23 @@ class Gearbox {
     try {
       const src = $('dsp').textContent +
         ';class EngineProc extends AudioWorkletProcessor{constructor(){super();this.d=new EngineDSP(sampleRate);' +
-        'this.port.onmessage=e=>this.d.set(e.data);}process(i,o){const c=o[0];this.d.process(c[0],c[1],c[2]);return true;}}' +
+        'this.port.onmessage=e=>this.d.set(e.data);this.acc=0;this.ns=0;this.pf=(typeof performance!=="undefined"&&performance.now)?()=>performance.now():()=>Date.now();}' +
+        'process(i,o){const c=o[0],t0=this.pf?this.pf():0;this.d.process(c[0],c[1],c[2]);' +
+        'if(this.pf){this.acc+=this.pf()-t0;this.ns+=c[0].length;if(this.ns>=sampleRate){this.port.postMessage({load:this.acc/(this.ns/sampleRate*1000)});this.acc=0;this.ns=0;}}return true;}}' +
         'registerProcessor("ls-engine",EngineProc);';
       const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
       await withTimeout(ctx.audioWorklet.addModule(url), 4000);
       node = new AudioWorkletNode(ctx, 'ls-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [3] });
       send = o => node.port.postMessage(o);
+      node.port.onmessage = e => { if (e.data && e.data.load != null) { dspLoad = e.data.load; showStatus(); } };
       path = 'audio worklet';
     } catch (err) {
       // Fallback for frames that refuse blob worklets: the same engine on the main thread.
       const dsp = new EngineDSP(ctx.sampleRate);
       node = ctx.createScriptProcessor(1024, 1, 3);
-      node.onaudioprocess = e => { const b = e.outputBuffer; dsp.process(b.getChannelData(0), b.getChannelData(1), b.getChannelData(2)); };
+      let acc = 0, ns = 0;
+      node.onaudioprocess = e => { const b = e.outputBuffer, t0 = performance.now(); dsp.process(b.getChannelData(0), b.getChannelData(1), b.getChannelData(2));
+        acc += performance.now() - t0; ns += b.length; if (ns >= ctx.sampleRate) { dspLoad = acc / (ns / ctx.sampleRate * 1000); acc = 0; ns = 0; showStatus(); } };
       send = o => dsp.set(o);
       path = 'main-thread fallback';
     }
@@ -1367,6 +1380,7 @@ class Gearbox {
   const revive = () => { if (ctx && running && ctx.state !== 'running') { mediaOn(); ctx.resume().catch(() => {}); } };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) revive(); });
   document.addEventListener('pointerdown', revive, true);
+  setInterval(() => { if (ctx && running && ctx.state !== 'running') { revive(); showStatus(); } }, 2000);
 
   // ---- Reference clip ------------------------------------------------------
   function stopRef() {
@@ -1452,6 +1466,12 @@ class Gearbox {
       carStatus(e && e.message ? e.message : 'Could not connect (' + errText(e) + ').');
     }
   }
+  // A black screen while driving: the page has to stay on screen to keep the adapter and audio alive, and black
+  // pixels cost an OLED phone almost nothing, so it runs cooler. Drawing the spectrogram stops too.
+  let darkOn = false, darkT = 0;
+  const setDark = on => { darkOn = on; $('dark').hidden = !on; };
+  $('darkBtn').addEventListener('click', () => setDark(true));
+  $('dark').addEventListener('click', () => setDark(false));
   $('carConnect').addEventListener('click', () => { if (car.live && !car.sim) carStop(); else { car.sim = null; carStart(false); } });
   $('carSim').addEventListener('click', () => { if (car.live && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
   // Engine speed and load for the synth, from the car's numbers.
@@ -1608,8 +1628,10 @@ class Gearbox {
     $('scope').appendChild(t);
   }
   let bins = null;
+  let lastSpec = 0;
   function drawSpec() {
-    if (!analyser || !running) return;
+    if (!analyser || !running || darkOn || document.hidden) return;
+    const now = performance.now(); if (now - lastSpec < 32) return; lastSpec = now;
     if (!bins) bins = new Uint8Array(analyser.frequencyBinCount);
     analyser.getByteFrequencyData(bins);
     const W = cv.width, H = cv.height, step = 2;
@@ -1657,6 +1679,7 @@ class Gearbox {
     $('gBoost').textContent = (bst * 14.5).toFixed(1);
     $('gFire').textContent = Math.round(rpm * ENGINES[S.engine].nc / 120);
     $('gLobe').textContent = Math.round(rpm * effRatio() / 60 * S.lobes);
+    if (darkOn && now - darkT > 250) { darkT = now; $('dkRpm').textContent = Math.round(rpm / 10) * 10; $('dkSub').textContent = (mode === 'car' ? (car.live ? Math.round(car.kmh / 1.609) + ' mph' : 'adapter not connected') : mode) + (ctx && running && ctx.state === 'running' ? '' : ' · audio stopped, tap to fix'); }
     drawSpec();
     requestAnimationFrame(frame);
   }
