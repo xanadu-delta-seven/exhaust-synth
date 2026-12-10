@@ -212,7 +212,7 @@ class EngineDSP {
       // exhaust
       engine: 0, primary: 0.85, uel: 0.05, spread: 0, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, turbine: 0,
       // listening
-      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
+      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2,
@@ -227,14 +227,15 @@ class EngineDSP {
     this.ang = new Float64Array(8); this.side = new Int8Array(8); this.dlen = new Float64Array(8); this.dpat = new Float64Array(8);
     this.lastU = new Float64Array(8);
     this.evT = new Float64Array(8).fill(9); this.evA = new Float64Array(8);
-    this.evW = new Float64Array(8).fill(0.005); this.evD = new Float64Array(8).fill(0.02); this.evS = new Float64Array(8).fill(0.01); this.brM = [0, 0]; this.brH = [0, 0, 0, 0]; this.brL = [0, 0]; this.bkSm = [0, 0]; this.evR = new Float64Array(8).fill(0.001);
+    this.evW = new Float64Array(8).fill(0.005); this.evD = new Float64Array(8).fill(0.02); this.evS = new Float64Array(8).fill(0.01); this.evC = new Float64Array(8).fill(0.21); this.brM = [0, 0]; this.brH = [0, 0, 0, 0]; this.brL = [0, 0]; this.evR = new Float64Array(8).fill(0.001);
     this.pend = new Float64Array(8).fill(-1);
     this.bias = new Float64Array(8); this.offs = new Float64Array(8);
     for (let k = 0; k < 8; k++) { this.bias[k] = this.rnd(); this.offs[k] = 0.5 + 0.5 * this.rnd(); }
     // idle bark: each cylinder's crack is consistently a little louder or softer than its neighbours'
-    this.barkCyl = new Float64Array(8); this.barkA = new Float64Array(8); this.bkEnv = [0, 0];
+    this.barkCyl = new Float64Array(8); this.barkA = new Float64Array(8);
+    this.gPos = new Int32Array(16).fill(-1); this.gAmp = new Float64Array(16); this.gAlt = new Int32Array(16); this.gSlot = new Int32Array(8); this.gTone = -1; this.grains = null;
     for (let k = 0; k < 8; k++) this.barkCyl[k] = Math.exp(0.45 * this.rnd());
-    this.bkHp = [new Bq().set('hp', 650, 0.7, 0, sr), new Bq().set('hp', 650, 0.7, 0, sr)]; this.bkLp = [new Bq().set('lp', 3200, 0.7, 0, sr), new Bq().set('lp', 3200, 0.7, 0, sr)];
+
     this.tb1 = [0, 0]; this.tb2 = [0, 0];
     this.setEngine(0);
     this.dev = 0; this.devI = 0; this.hunt = 0; this.huntTo = 0; this.huntClock = 0;
@@ -320,6 +321,22 @@ class EngineDSP {
     const closed = (0.42 + 0.35 * p.cam) * (1 - 0.35 * Math.max(0, Math.min(1, (rpm - p.idle) / 2500)));
     return closed + (1 - closed) * Math.pow(ld, 0.75) + p.boost * ld * ld * this.spool(rpm);
   }
+  // Each cylinder's crack has its own repeatable sound, set by its port, runner and collector: one short burst
+  // per cylinder, made once. Replaying the same eight bursts every cycle (with a little variation) is what lets
+  // the cracks speed up into a rough, in-tune rasp as revs rise, instead of dissolving into random noise.
+  makeGrains(tone) {
+    const sr = this.sr, td = 0.002 + 0.01 * tone, ts = 0.0012 + 0.005 * tone;
+    const n = Math.ceil(sr * Math.min(0.1, 7 * td + 3 * ts)), aD = Math.exp(-1 / (td * sr)), aS = 1 - Math.exp(-1 / (ts * sr));
+    this.grains = [];
+    for (let k = 0; k < 8; k++) {
+      const g = new Float32Array(n), hp = new Bq().set('hp', 650, 0.7, 0, sr), lp = new Bq().set('lp', 3200, 0.7, 0, sr);
+      let e = 1, sm = 0;
+      for (let i = 0; i < n; i++) { sm += (e - sm) * aS; g[i] = lp.run(hp.run(this.rnd() * sm)); e *= aD; }
+      this.grains.push(g);
+    }
+    this.gTone = tone; this.gPos.fill(-1);
+  }
+
   fire(k) {
     const p = this.p, rpm = this.rpmNow, ld = this.load;
     const idleF = Math.max(0, Math.min(1, 1 - (rpm - p.idle) / 1300)) * (1 - 0.85 * ld);
@@ -337,14 +354,17 @@ class EngineDSP {
     // Exhaust pulse size follows cylinder pressure at valve opening, which tracks manifold pressure.
     const map = this.mapAt(rpm, ld);
     this.evA[k] = map * m * this.sideAmp[this.side[k]] * this.trimMul;
-    this.barkA[k] = p.bark * map * Math.min(1.6, m) * this.barkCyl[k] * (0.55 + 0.9 * this.u01()) * idleF * idleF;   // gone by ~2,000 rpm, before it can turn into hiss
+    this.barkA[k] = p.bark * map * Math.min(1.6, m) * this.barkCyl[k] * (0.9 + 0.2 * this.u01()) * (0.35 + 0.65 * idleF);   // strongest at idle, but it carries on as revs rise
     const run = p.primary + (this.side[k] ? p.uel : 0) + this.dlen[k] + p.spread * 0.55 * this.dpat[k];
-    const jm = p.jit * (1.5 + 4 * p.cam) * (0.3 + 0.7 * idleF), jd = jm * this.u01() * 2;   // 0..2·jm degrees of crank
+    const ir = Math.min(1, p.idle / rpm), jm = p.jit * (1.5 + 4 * p.cam) * ir * ir, jd = jm * this.u01() * 2;   // 0..2·jm degrees of crank; the crank's own momentum smooths it out fast as revs rise
     this.evT[k] = -run / this.cHot - this.offs[k] * 0.0004 - jd / (6 * rpm);
     const rev = 60 / rpm;
     this.evD[k] = 0.5 * rev; this.evS[k] = p.softW * rev;
     this.evW[k] = 0.17 * rev + 0.0006;
-    this.evR[k] = this.evW[k] * Math.max(0.08, 0.45 - 0.3 * Math.min(1, map / 1.6) - 0.2 * p.chop * idleF) * (1 + p.unsteady * 0.25 * this.rnd());   // spark timing never quite repeats
+    // harder pulses (more revs, more load) leave with steeper fronts
+    const hard = Math.min(1, p.revBright * (0.75 * Math.max(0, Math.min(1, (map - 0.7) / 0.8)) + 0.9 * Math.max(0, Math.min(1, rpm / 6500) - 0.1)));
+    this.evR[k] = this.evW[k] * Math.max(0.08, 0.45 - 0.3 * Math.min(1, map / 1.6) - 0.2 * p.chop * idleF) * (1 - 0.7 * hard) * (1 + p.unsteady * 0.25 * this.rnd());
+    this.evC[k] = 0.21 * (1 - 0.8 * hard);   // spark timing never quite repeats
     this.pend[k] = 0.72 * rev;
     this.clickIn += p.mech * (0.5 + 0.5 * this.u01()) * 0.6;
     // Overrun afterfire: unburnt fuel lighting off in the hot pipes after lift-off.
@@ -377,7 +397,8 @@ class EngineDSP {
     // stopped organ pipe. The open end reflects low notes almost completely, so they hum on between firings.
     const flowH = 0.35 * p.flow, aBrM = 1 - Math.exp(-TAU * 8 / sr), aBrH = 1 - Math.exp(-TAU * 45 / sr), aBrL = 1 - Math.exp(-TAU * 480 / sr);
     const aMs = 1 - Math.exp(-1 / (2 * sr)), capC = 2.5, exGo = p.exhaust * 1.65;
-    const fcL = 250 + 1550 * p.ringTone, aBk = Math.exp(-1 / ((0.002 + 0.01 * p.barkTone) * sr)), aBkS = 1 - Math.exp(-1 / ((0.0012 + 0.005 * p.barkTone) * sr));
+    if (!this.grains || Math.abs(p.barkTone - this.gTone) > 0.005) this.makeGrains(p.barkTone);
+    const fcL = 250 + 1550 * p.ringTone;
     const aP = 1 - Math.exp(-TAU * 3500 / sr), aM = 1 - Math.exp(-TAU * fcL / sr), aH = 1 - Math.exp(-TAU * 250 / sr);
     const aT = 1 / (1 + TAU * p.turbLo / sr), aRad = 1 / (1 + TAU * 1800 / sr), aMf = 1 - Math.exp(-TAU * this.mfFc * (1 + 2 * p.mfBright) / sr), mfLk = this.mfLeak + (1 - this.mfLeak) * 0.5 * p.mfBright, aCab = 1 - Math.exp(-TAU * 100 / sr), aFw = 1 - Math.exp(-TAU * 900 / sr);
     const kB = TAU * 150 / sr, kC = 1 - Math.exp(-TAU * 2500 / sr), aNf = 1 - Math.exp(-TAU * p.nearLp / sr), aNh = 1 - Math.exp(-TAU * p.nearHp / sr);
@@ -422,7 +443,11 @@ class EngineDSP {
     // ...except at idle: with the throttle shut the exhaust side is near atmospheric, so a cammed engine's blowdown
     // still leaves the valve choked and steep-fronted, and each firing cracks rather than thuds
     const idleB = Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 1300)) * Math.max(0, 1 - ld0 / 0.3);
-    const aD = 1 - Math.exp(-TAU * (180 + 1500 * Math.pow(sharp, 1.5) + 300 * rpmN + 1100 * p.chop * idleB) / sr);
+    const aD = 1 - Math.exp(-TAU * (180 + (1500 + 2500 * p.revBright) * Math.pow(sharp, 1.5) + (300 + 900 * p.revBright) * rpmN + 1100 * p.chop * idleB) / sr);
+    // Rounding is an idle thing: a gentle blowdown from low cylinder pressure. As revs and load rise the pulses come out
+    // harder and keep steep fronts (the gas wave even sharpens as it travels when it is loud), so the rounding gives way
+    // and the harmonics reach up into the kHz range, the way real revs fan out on a spectrogram.
+    const softE = p.soft * Math.max(0, 1 - p.revBright * (0.75 * Math.max(0, Math.min(1, (mapB - 0.7) / 0.8)) + 0.9 * Math.max(0, rpmN - 0.1)));
     const aTl = 1 - Math.exp(-TAU * p.turbHi / sr);
     const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * (sharp * sharp + p.chuff * idleB), view = p.view | 0;
     const inLv = p.intake * Math.pow(ld0, 1.5) * (0.15 + rpmN) * 0.9;
@@ -471,7 +496,7 @@ class EngineDSP {
         this.lastU[k] = u;
         const t = this.evT[k] + dt; this.evT[k] = t;
         const r = this.evR[k], w = this.evW[k];
-        if (t >= 0 && t - dt < 0 && this.barkA[k] > 0) this.bkEnv[this.side[k]] += this.barkA[k];
+        if (t >= 0 && t - dt < 0 && this.barkA[k] > 0) { const s = 2 * k + (this.gSlot[k] ^= 1); this.gPos[s] = 0; this.gAmp[s] = this.barkA[k]; this.gAlt[s] = (k + 1 + Math.floor(this.u01() * (nc - 1))) % nc; }
         if (t >= 0 && t < r + 14 * w) {
           let s;
           // soft: by the time a pulse reaches the tailpipe the pipes and mufflers have rounded it into a swell that rises
@@ -480,8 +505,9 @@ class EngineDSP {
           if (t < r) s = 0.5 - 0.5 * Math.cos(Math.PI * t / r);
           else {
             const x = t - r;
-            if (x < 0.21 * w) {   // cubic from the flat top into the decay, matching value and slope, so there is no corner
-              const xs = 0.21 * w, v1 = 0.82 * Math.exp(-xs / (0.42 * w)) + 0.18 * Math.exp(-xs / (2.6 * w));
+            const xs = this.evC[k] * w;
+            if (x < xs) {   // cubic from the flat top into the decay, matching value and slope, so there is no corner
+              const v1 = 0.82 * Math.exp(-xs / (0.42 * w)) + 0.18 * Math.exp(-xs / (2.6 * w));
               const m1 = (-0.82 / (0.42 * w)) * Math.exp(-xs / (0.42 * w)) - (0.18 / (2.6 * w)) * Math.exp(-xs / (2.6 * w));
               const u = x / xs, h00 = 2 * u * u * u - 3 * u * u + 1, h01 = -2 * u * u * u + 3 * u * u, h11 = u * u * u - u * u;
               s = h00 * 1 + h01 * v1 + h11 * xs * m1;
@@ -490,7 +516,7 @@ class EngineDSP {
             // so the flow never stops between firings; it swells and ebbs (wind) rather than hitting and dying (drum)
             const D = this.evD[k]; if (x < D) s += flowH * Math.sin(Math.PI * x / D);
           }
-          s = s * (1 - p.soft) + sym * p.soft;
+          s = s * (1 - softE) + sym * softE;
           if (this.side[k]) sR += this.evA[k] * s; else sL += this.evA[k] * s;
         }
         if (this.pend[k] > 0) { this.pend[k] -= dt; if (this.pend[k] <= 0) this.clickIn += p.mech * (0.5 + 0.5 * this.u01()); }
@@ -552,11 +578,15 @@ class EngineDSP {
         // tailpipe radiation: pressure follows the rate of change of flow below ~1.8 kHz
         const rr = aRad * (this.rad[2 * b + 1] + z - this.rad[2 * b]); this.rad[2 * b] = z; this.rad[2 * b + 1] = rr;
         outs[b] = b && cross !== 3 ? rr * 0.92 : rr;
-        if (this.bkEnv[b] > 1e-6 || this.bkSm[b] > 1e-6) {
-          this.bkSm[b] += (this.bkEnv[b] - this.bkSm[b]) * aBkS;
-          const bz = this.bkLp[b].run(this.bkHp[b].run(this.rnd() * this.bkSm[b]));
-          outs[b] += bz * 0.06 * this.mfBark; this.bkEnv[b] *= aBk;
+        let bz = 0;
+        for (let s = 0; s < 2 * nc; s++) {
+          const ps = this.gPos[s]; if (ps < 0) continue;
+          const kc = s >> 1; if (this.side[kc] !== b) continue;
+          const G = this.grains[kc], Ga = this.grains[this.gAlt[s]];
+          bz += this.gAmp[s] * (0.88 * G[ps] + 0.12 * Ga[ps]);   // mostly this cylinder's own crack, a little of another's
+          this.gPos[s] = ps + 1 < G.length ? ps + 1 : -1;
         }
+        outs[b] += bz * 0.06 * this.mfBark;
         // the pulsing jet itself: close to the tailpipe (and through the ground and body) the low end does not fall
         // away the way far-field radiation does, which is where most of the felt burble lives
         this.nf1[b] += (z - this.nf1[b]) * aNf; this.nf2[b] += (this.nf1[b] - this.nf2[b]) * aNf;
@@ -1019,7 +1049,7 @@ class Gearbox {
     { g: 'engine', id: 'idle', label: 'Idle speed', min: 600, max: 1200, step: 10, def: 950, fmt: v => v + ' rpm' },
     { g: 'engine', id: 'cam', label: 'Cam lumpiness', min: 0, max: 1, step: 0.01, def: 0.8, fmt: v => v.toFixed(2), hint: 'Overlap at idle: misfire-like weak burns, cycle-to-cycle spread, the crank hunting. Fades out above about 2,200 rpm and under load.' },
     { g: 'engine', id: 'chop', label: 'Idle chop', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => v.toFixed(2), hint: 'How sharply each firing cracks at idle. With the throttle shut, a cammed engine’s exhaust pulses still leave the valve steep-fronted, so the idle is choppy rather than a soft thud.' },
-    { g: 'engine', id: 'bark', label: 'Idle bark', min: 0, max: 3, step: 0.01, def: 0.4, fmt: v => v.toFixed(2), hint: 'The bright crack each firing makes as the pulse leaks through the mufflers, a little uneven from cylinder to cylinder. Strongest at idle; it fades out as revs and load rise so it never turns into hiss.' },
+    { g: 'engine', id: 'bark', label: 'Idle bark', min: 0, max: 3, step: 0.01, def: 0.4, fmt: v => v.toFixed(2), hint: 'The bright crack each firing makes as the pulse leaks through the mufflers. Each cylinder has its own repeatable crack, so as revs rise the cracks speed up into a rough, in-tune rasp instead of dissolving into noise.' },
     { g: 'engine', id: 'barkTone', label: 'Bark length', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => (2 + 10 * v).toFixed(0) + ' ms', hint: 'How long each crack lasts. Short is a sharp tick, long is a fuller blat.' },
     { g: 'engine', id: 'jit', label: 'Firing jitter', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Uneven burns speed the crank up and slow it down, so firings land a few degrees early or late. At idle that smears the note into a wobbling burble instead of a steady buzz.' },
     { g: 'engine', id: 'cv', label: 'Combustion spread', min: 0, max: 0.3, step: 0.01, def: 0.06, fmt: v => '±' + Math.round(v * 100) + ' %', hint: 'Baseline variation from one firing to the next, at every speed.' },
@@ -1041,6 +1071,7 @@ class Gearbox {
     { g: 'exhaust', id: 'pipe', label: 'Pipe length to tailpipe', min: 1.5, max: 4, step: 0.05, def: 2.4, fmt: v => v.toFixed(2) + ' m', hint: 'Sets the pipe’s note: about 500 ÷ (4 × length) Hz, so 2.4 m hums near 50 Hz. Also where it drones. With two pipes, the right one runs 17 % longer, as real routing does.' },
     { g: 'exhaust', id: 'muffler', label: 'Mufflers', def: 0, opts: [[0, 'Chambered'], [1, 'Straight-through'], [2, 'Factory turbo-style'], [3, 'Open pipes']] },
     { g: 'exhaust', id: 'mfBright', label: 'Muffler brightness', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'How much top end gets through the mufflers. Packed mufflers soak up the highs; worn or loosely packed ones let more through, so the note gets brighter without getting hissy.' },
+    { g: 'exhaust', id: 'revBright', label: 'Rev brightness', min: 0, max: 1.5, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'Pulses are soft and round at idle, but as revs and load rise they leave harder, with steeper fronts, so the harmonics fan up into the kHz range. Zero keeps them as round at speed as at idle.' },
     { g: 'exhaust', id: 'rasp', label: 'Rasp', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2), hint: 'Steepening of strong pulses, which adds edge at full load.' },
     { g: 'exhaust', id: 'turb', label: 'Flow noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
     { g: 'exhaust', id: 'crackle', label: 'Overrun crackle', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Pops after lift-off above 1,800 rpm.' },
@@ -1086,7 +1117,7 @@ class Gearbox {
     { g: 'listen', id: 'cabin', label: 'Whine cabin filter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => (cabinHz(v) / 1000).toFixed(1) + ' kHz' }
   ];
   const ENGINES = [{ blower: 'No blower', lim: 6500, shift: 6300, nc: 8, presets: {
-    'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1 },
+    'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1 },
     'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5 },
     'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5 },
     'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5 },
@@ -1102,7 +1133,7 @@ class Gearbox {
   } }];
   for (const k in ENGINES[0].presets) ENGINES[0].presets[k] = Object.assign({ uel: 0.05, turbine: 0 }, ENGINES[0].presets[k]);
   for (const e of ENGINES) for (const k in e.presets) if (!('spread' in e.presets[k])) e.presets[k].spread = 0;
-  ENGINES.forEach((e, i) => { for (const k in e.presets) e.presets[k] = Object.assign({ bark: i ? 0 : 0.4, barkTone: 0.6, flow: 0, breath: 0, soft: 0, softW: 0.18, nearLp: 190, mfBright: 0 }, e.presets[k]); });
+  ENGINES.forEach((e, i) => { for (const k in e.presets) e.presets[k] = Object.assign({ bark: i ? 0 : 0.4, barkTone: 0.6, flow: 0, breath: 0, soft: 0, softW: 0.18, nearLp: 190, mfBright: 0, revBright: 0 }, e.presets[k]); });
   const BLOWER = {
     'GT500 TVS, matched': { whine: 1, lobes: 4, ratio: 2.79, fund: 1, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.5, size: 1, reso: 0.4, cabin: 0.5 },
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
@@ -1158,7 +1189,7 @@ class Gearbox {
   let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
-  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
     'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
