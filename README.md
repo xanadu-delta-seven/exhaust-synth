@@ -6,7 +6,7 @@ A browser synthesizer for engine and exhaust sound. Nothing is sampled: every pu
 
 Two engines:
 
-- **Cross-plane V8:** a cammed LS with long-tube headers, or a '60s V8 on cast manifolds. An optional roots-type blower adds supercharger whine.
+- **Cross-plane V8:** a cammed LS with long-tube headers, or a '60s V8 on cast manifolds. An optional roots-type blower adds supercharger whine, with presets fitted to a GT500 TVS, a Mini R53 and the Mad Max Interceptor (a replica's real 6-71, and the film's dubbed whine).
 - **Subaru EJ (older STI):** unequal-length headers, which give it the boxer burble, plus the turbine's damping effect on the exhaust.
 
 You can listen from **behind the car** or **in the cabin**. Behind the car, you can stand centred, where the two banks blend into one smooth note, or next to one tailpipe, where you hear one bank's lumpier beat.

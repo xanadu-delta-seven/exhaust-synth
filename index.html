@@ -168,7 +168,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
   <section class="panel export">
     <div class="row"><h2>Current settings</h2><span><button id="copy" type="button">Copy settings</button> <button id="load" type="button">Load settings</button></span></div>
     <textarea id="json" aria-label="Current settings as JSON. Paste settings here and press Load settings." spellcheck="false"></textarea>
-    <p class="hint">Everything the model needs, so a tuned sound can move to an embedded board later. The blower presets are the ones fitted to your Mini and GT500 clips. The engine presets for both the LS and the EJ are first-principles starting points, not fits to recordings yet.</p>
+    <p class="hint">Everything the model needs, so a tuned sound can move to an embedded board later. The blower presets are the ones fitted to your Mini, GT500 and Interceptor clips. The engine presets for both the LS and the EJ are first-principles starting points, not fits to recordings yet.</p>
   </section>
 </main>
 
@@ -219,7 +219,7 @@ class EngineDSP {
       view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, overrun: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
-      noise: 0.3, flutter: 0.5, whine: 1, rise: 2,
+      noise: 0.3, flutter: 0.5, whine: 1, rise: 2, wFloor: 0.04,
       // one-shot drivetrain sounds: bump the counter to fire
       clunkN: 0, clunkAmp: 0, grindN: 0, grindAmp: 0, grindHz: 600,
       // slow analog drift in the engine: 0 is a machine, 1 is a tired old carburettor engine
@@ -467,7 +467,7 @@ class EngineDSP {
     // blower block values (as in the whine synth)
     const K = this.K, L = Math.max(2, Math.round(p.lobes)), T = Math.max(4, Math.round(p.gearTeeth));
     const amps = this.amps, ampT = this.ampT, nyq = 0.45 * sr, fade = 0.04 * sr;
-    const shaft0 = rpm0 / 60 * p.ratio, fb = shaft0 * L, roll = Math.max(0.5, p.rolloff - 0.5 * ld0);
+    const shaft0 = rpm0 / 60 * p.ratio, fb = shaft0 * L, roll = Math.max(0, p.rolloff - 0.5 * ld0);
     let amax = 1e-6;
     for (let k = 1; k <= K; k++) {
       let a = Math.pow(k, -roll);
@@ -684,7 +684,8 @@ class EngineDSP {
       }
       wv *= (1 + p.mismatch * 0.3 * wob) * (1 + p.flutter * 0.22 * fire * ld) * (1 + p.mismatch * 250 * this.drift);
       const rn = Math.min(1.2, shaftHz * 60 / 16000);
-      const wa = (0.04 + 0.96 * Math.pow(ld, 1.3)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise);
+      // wFloor: whine left with the throttle shut (gear-driven roots blowers sing at idle; a TVS mostly whines under boost)
+      const wa = (p.wFloor + (1 - p.wFloor) * Math.pow(ld, 1.3)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise);
       const gs = T * s;
       const g = (this.gA1 * Math.sin(gs) + 0.4 * this.gA2 * Math.sin(2 * gs + 1)) * (1 + 0.45 * wob) * p.gear * (0.3 + 0.7 * ld) * (0.2 + 0.8 * rn);
       this.svL += svF * this.svB;
@@ -705,34 +706,59 @@ class EngineDSP {
 // open services listed up front, so extra entries are harmless.
 const OBD_SERVICES = [0xfff0, 0xffe0, 0x18f0, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
 
+// Describe whatever a browser threw, even when it isn't a proper Error (Bluefy sometimes rejects with bare values).
+function errText(e) {
+  if (e == null) return 'no details';
+  if (typeof e === 'string') return e;
+  const n = e.name && e.name !== 'Error' ? e.name : '', m = e.message || '';
+  return (n && m ? n + ': ' + m : m || n || String(e)) || 'no details';
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const within = (pr, ms, what) => Promise.race([pr, new Promise((ok, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
+
 class BleLink {
   constructor() { this.onData = null; this.onClose = null; this.dev = null; this.tx = null; this.name = ''; }
-  async connect() {
+  async connect(log) {
+    log = log || (() => {});
     if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, open the page in Bluefy or with the WebBLE extension; on a computer or Android, use Chrome.');
     try { this.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: OBD_SERVICES }); }
     catch (e) {
       if (e && e.name === 'NotFoundError') throw new Error('No adapter chosen.');
-      if (e && (e.name === 'SecurityError' || e.name === 'NotAllowedError')) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site.');
-      throw e;
+      if (e && (e.name === 'SecurityError' || e.name === 'NotAllowedError')) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site, and check the browser is allowed to use Bluetooth.');
+      throw new Error('The Bluetooth list did not open (' + errText(e) + '). Check Bluetooth is on and the browser is allowed to use it.');
     }
     this.name = this.dev.name || 'adapter';
-    const gatt = await this.dev.gatt.connect();
-    const services = await gatt.getPrimaryServices();
-    for (const s of services) {
+    // Opening the link can fail the first time on phones, so try a few times before giving up.
+    let gatt = null, last = null;
+    for (let i = 0; i < 3 && !gatt; i++) {
+      log('Opening a connection to ' + this.name + (i ? ' (try ' + (i + 1) + ')' : ''));
+      try { gatt = await within(this.dev.gatt.connect(), 10000, 'Connecting'); } catch (e) { last = e; await sleep(700); }
+    }
+    if (!gatt) throw new Error('Found ' + this.name + ' but could not open a connection to it (' + errText(last) + '). Check the ignition is on, the adapter is not paired in the phone’s Bluetooth settings, and no other app is connected to it, then try again.');
+    // Ask for each known serial service by name: more dependable across browsers than listing every service.
+    log('Looking for the adapter’s serial service');
+    const tried = [];
+    const use = async s => {
       let chars = [];
-      try { chars = await s.getCharacteristics(); } catch (e) { continue; }
+      try { chars = await s.getCharacteristics(); } catch (e) { return false; }
       const rx = chars.find(c => c.properties.notify || c.properties.indicate);
       const tx = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
-      if (rx && tx) {
-        this.tx = tx;
-        const dec = new TextDecoder();
-        rx.addEventListener('characteristicvaluechanged', e => { if (this.onData) this.onData(dec.decode(e.target.value)); });
-        await rx.startNotifications();
-        this.dev.addEventListener('gattserverdisconnected', () => { if (this.onClose) this.onClose(); });
-        return;
-      }
+      if (!rx || !tx) return false;
+      this.tx = tx;
+      const dec = new TextDecoder();
+      rx.addEventListener('characteristicvaluechanged', e => { if (this.onData) this.onData(dec.decode(e.target.value)); });
+      await rx.startNotifications();
+      this.dev.addEventListener('gattserverdisconnected', () => { if (this.onClose) this.onClose(); });
+      return true;
+    };
+    for (const u of OBD_SERVICES) {
+      let s = null;
+      try { s = await gatt.getPrimaryService(u); } catch (e) { continue; }
+      tried.push(s.uuid);
+      if (await use(s)) return;
     }
-    throw new Error('Connected to ' + this.name + ', but it has no serial service I recognise. It may not be an ELM327-type adapter.');
+    try { for (const s of await gatt.getPrimaryServices()) { if (!tried.includes(s.uuid)) { tried.push(s.uuid); if (await use(s)) return; } } } catch (e) {}
+    throw new Error('Connected to ' + this.name + ', but it has no serial service I recognise' + (tried.length ? ' (it offers ' + tried.map(u => u.slice(4, 8)).join(', ') + ')' : '') + '. It may not be an ELM327-type adapter.');
   }
   async write(str) {
     const bytes = new TextEncoder().encode(str), t = this.tx;
@@ -1094,14 +1120,15 @@ class Gearbox {
     { g: 'exhaust', id: 'turb', label: 'Flow noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
     { g: 'exhaust', id: 'overrun', label: 'Lift-off loudness', min: 0, max: 1, step: 0.01, def: 0.8, fmt: v => v.toFixed(2), hint: 'How much exhaust carries on when you lift at speed. The pistons still sweep every cylinder out, so a real V8 only drops a few dB and loses some growl; at zero a lift falls into a hole. About 1 matches the Bullitt chase.' },
     { g: 'exhaust', id: 'crackle', label: 'Overrun crackle', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Pops after lift-off above 1,800 rpm.' },
-    { g: 'blower', id: 'whine', label: 'Whine level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'whine', label: 'Whine level', min: 0, max: 3, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'lobes', label: 'Lobes per rotor', min: 2, max: 5, step: 1, def: 4, fmt: v => v },
-    { g: 'blower', id: 'ratio', label: 'Drive ratio', min: 1, max: 4, step: 0.01, def: 2.79, fmt: v => v.toFixed(2) + ' : 1' },
+    { g: 'blower', id: 'ratio', label: 'Drive ratio', min: 1, max: 5, step: 0.01, def: 2.79, fmt: v => v.toFixed(2) + ' : 1', hint: 'With lobes per rotor, sets the whine pitch: lobes × ratio whine cycles per crank turn. Modern twin-screw and TVS blowers sit around 7 to 11; the Interceptor replicas measure 32 to 43, which pairs as 5 lobes and a high ratio here.' },
     { g: 'blower', id: 'pitch', label: 'Whine pitch offset', min: -12, max: 12, step: 0.1, def: 0, fmt: v => (v > 0 ? '+' : '') + v.toFixed(1) + ' st', hint: 'Shifts the blower tones without touching the engine. Presets reset it.' },
     { g: 'blower', id: 'fund', label: 'Base tone level', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'asym', label: 'Odd harmonics', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
-    { g: 'blower', id: 'bright', label: 'Brightness', min: 0, max: 1, step: 0.01, def: 0.58, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'bright', label: 'Brightness', min: 0, max: 1.4, step: 0.01, def: 0.58, fmt: v => v.toFixed(2), hint: 'How fast the whine harmonics fall away. Past 1 they barely fall at all, the bright singing comb of an exposed roots blower.' },
     { g: 'blower', id: 'mismatch', label: 'Lobe wobble', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'wFloor', label: 'Whine off throttle', min: 0, max: 1, step: 0.01, def: 0.04, fmt: v => Math.round(v * 100) + ' %', hint: 'How much whine is left with the throttle shut. A gear-timed roots blower sings even at idle; a TVS or twin-screw mostly whines under boost.' },
     { g: 'blower', id: 'rise', label: 'Whine rise with engine speed', min: 0, max: 4, step: 0.05, def: 2, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'flutter', label: 'Firing flutter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'gearTeeth', label: 'Gear or cog teeth', min: 16, max: 48, step: 1, def: 29, fmt: v => v },
@@ -1162,8 +1189,11 @@ class Gearbox {
   const BLOWER = {
     'GT500 TVS, matched': { whine: 1, lobes: 4, ratio: 2.79, fund: 1, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.5, size: 1, reso: 0.4, cabin: 0.5 },
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
+    'Interceptor 6-71, replica': { whine: 2.5, lobes: 5, ratio: 3.25, fund: 0.04, asym: 0.09, bright: 1.07, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.02, reso: 1.16, wFloor: 0.6, rise: 2, cabin: 0.5 },
+    'Interceptor, film': { whine: 2.5, lobes: 5, ratio: 3.7, fund: 0.21, asym: 0.49, bright: 0.77, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.48, reso: 1.14, wFloor: 0.6, rise: 2, cabin: 0.5 },
     'No blower': { whine: 0, gear: 0, noise: 0 }
   };
+  for (const k in BLOWER) BLOWER[k] = Object.assign({ wFloor: 0.04, rise: 2 }, BLOWER[k]);
   const S = {};
   const effRatio = () => S.ratio * Math.pow(2, (S.pitch || 0) / 12);
   const STORE = 'ls-exhaust-synth-v1';
@@ -1215,7 +1245,7 @@ class Gearbox {
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
   const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
-    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise'];
+    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
     for (const k of DSP_KEYS) o[k] = S[k];
@@ -1397,7 +1427,7 @@ class Gearbox {
     car.link = link;
     try {
       carStatus(simulated ? 'Starting the simulated car.' : 'Choose your adapter in the Bluetooth list.');
-      await link.connect();
+      await link.connect(carStatus);
       link.onClose = () => { carStop(); carStatus('The adapter disconnected.'); };
       const elm = new Elm(link); car.elm = elm;
       await elm.init(carStatus);
@@ -1410,7 +1440,7 @@ class Gearbox {
       try { if (navigator.wakeLock) car.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
     } catch (e) {
       carStop();
-      carStatus(e && e.message ? e.message : 'Could not connect.');
+      carStatus(e && e.message ? e.message : 'Could not connect (' + errText(e) + ').');
     }
   }
   $('carConnect').addEventListener('click', () => { if (car.live && !car.sim) carStop(); else { car.sim = null; carStart(false); } });
