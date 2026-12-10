@@ -46,8 +46,11 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     .top { display: grid; grid-template-columns: minmax(270px, 350px) minmax(0, 1fr); gap: 16px; }
     .bench { display: flex; flex-direction: column; gap: 12px; }
     .seg button { flex: 1; }
-    #pedal { width: 100%; padding: 22px 12px; font: 600 22px/1 var(--font-display); letter-spacing: .06em; text-transform: uppercase; border-width: 2px; user-select: none; -webkit-user-select: none; touch-action: none; }
-    #pedal.down { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    #pedal { position: relative; overflow: hidden; width: 100%; padding: 22px 12px; font: 600 22px/1 var(--font-display); letter-spacing: .06em; text-transform: uppercase; border-width: 2px; user-select: none; -webkit-user-select: none; touch-action: none;
+      background-image: linear-gradient(90deg, transparent calc(25% - 1px), var(--line) calc(25% - 1px) 25%, transparent 25% calc(50% - 1px), var(--line) calc(50% - 1px) 50%, transparent 50% calc(75% - 1px), var(--line) calc(75% - 1px) 75%, transparent 75%); }
+    #pedal .fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--p, 0) * 100%); background: color-mix(in srgb, var(--accent) 55%, transparent); pointer-events: none; }
+    #pedal .lbl { position: relative; pointer-events: none; }
+    #pedal.down { border-color: var(--accent); }
     #pedal:disabled { opacity: .4; cursor: default; }
     .gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
     .gauges div { display: flex; flex-direction: column; gap: 2px; }
@@ -107,7 +110,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
         <button id="modeManual" type="button" aria-pressed="false">Manual</button>
         <button id="modeCar" type="button" aria-pressed="false">Car</button>
       </div>
-      <button id="pedal" type="button">Hold to accelerate</button>
+      <button id="pedal" type="button" aria-describedby="modeHint"><span class="fill"></span><span class="lbl" id="pedalLbl">Hold to accelerate</span></button>
       <p class="hint" id="modeHint">Hold the pedal or the space bar.</p>
       <div class="row seg" role="group" aria-label="Listening position">
         <button id="viewCabin" type="button" aria-pressed="true">In the cabin</button>
@@ -202,6 +205,7 @@ class Dl {
   get(d) { let r = this.w - d; if (r < 0) r += this.n; const i = r | 0, f = r - i, j = i + 1 === this.n ? 0 : i + 1; return this.b[i] + (this.b[j] - this.b[i]) * f; }
 }
 
+let OVK = 1.0;
 class EngineDSP {
   constructor(sr) {
     this.sr = sr;
@@ -212,7 +216,7 @@ class EngineDSP {
       // exhaust
       engine: 0, primary: 0.85, uel: 0.05, spread: 0, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, turbine: 0,
       // listening
-      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
+      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, overrun: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2,
@@ -321,6 +325,10 @@ class EngineDSP {
     const closed = (0.42 + 0.35 * p.cam) * (1 - 0.35 * Math.max(0, Math.min(1, (rpm - p.idle) / 2500)));
     return closed + (1 - closed) * Math.pow(ld, 0.75) + p.boost * ld * ld * this.spool(rpm);
   }
+  // On a lift at speed the blowdown shrinks, but the pistons still sweep the same volume out of every cylinder each
+  // turn, so the pipes keep pulsing hard: at speed lift-off costs a few dB and some growl, not a hole. overrun sets
+  // how much carries on; it is a multiplier on pulse size (and so on how sharp the pulses are), never on idle.
+  ovAt(rpm, ld) { const l = Math.max(0, 1 - ld); return 1 + this.p.overrun * OVK * Math.max(0, Math.min(1, (rpm - this.p.idle - 200) / 1500)) * l * l; }
   // Each cylinder's crack has its own repeatable sound, set by its port, runner and collector: one short burst
   // per cylinder, made once. Replaying the same eight bursts every cycle (with a little variation) is what lets
   // the cracks speed up into a rough, in-tune rasp as revs rise, instead of dissolving into random noise.
@@ -352,7 +360,7 @@ class EngineDSP {
     // Strong burns speed the crank up, weak ones drag it down; the idle governor pulls it back (see process).
     this.dev += (m - (1 - 0.6 * pw)) * (8 + 45 * p.cam) * idleF;
     // Exhaust pulse size follows cylinder pressure at valve opening, which tracks manifold pressure.
-    const map = this.mapAt(rpm, ld);
+    const map = this.mapAt(rpm, ld) * this.ovAt(rpm, ld);
     this.evA[k] = map * m * this.sideAmp[this.side[k]] * this.trimMul;
     this.barkA[k] = p.bark * map * Math.min(1.6, m) * this.barkCyl[k] * (0.9 + 0.2 * this.u01()) * (0.35 + 0.65 * idleF);   // strongest at idle, but it carries on as revs rise
     const run = p.primary + (this.side[k] ? p.uel : 0) + this.dlen[k] + p.spread * 0.55 * this.dpat[k];
@@ -434,8 +442,8 @@ class EngineDSP {
     const Dm = Math.min(16000, 2 * p.pipe / (470 + 70 * heat) * sr);
     const Dc = 0.0011 * sr;
     // Pulses leave the port sharp under boost and soft at light load; the pipes smear them further.
-    const mapB = this.mapAt(rpm0, ld0);
-    const sharp = Math.min(1, mapB / 1.6);
+    const mapB = this.mapAt(rpm0, ld0), mapO = mapB * this.ovAt(rpm0, ld0);
+    const sharp = Math.min(1, mapO / 1.6);
     // Fast gas leaving the tailpipe carries some of the returning wave away, so the pipe ring weakens under heavy flow.
     const mach = 0.28 * Math.min(1.2, rpm0 / 6000) * Math.min(1.2, mapB / 1.4);
     const gLoop = Math.min(0.85, 0.15 + 0.7 * p.ring) * (1 - 1.5 * mach), gNorm = 1 - 0.5 * gLoop;
@@ -447,7 +455,7 @@ class EngineDSP {
     // Rounding is an idle thing: a gentle blowdown from low cylinder pressure. As revs and load rise the pulses come out
     // harder and keep steep fronts (the gas wave even sharpens as it travels when it is loud), so the rounding gives way
     // and the harmonics reach up into the kHz range, the way real revs fan out on a spectrogram.
-    const softE = p.soft * Math.max(0, 1 - p.revBright * (0.6 * Math.max(0, Math.min(1, (mapB - 0.7) / 0.8)) + 1.5 * Math.max(0, rpmN - 0.1)));
+    const softE = p.soft * Math.max(0, 1 - p.revBright * (0.6 * Math.max(0, Math.min(1, (mapO - 0.7) / 0.8)) + 1.5 * Math.max(0, rpmN - 0.1)));
     const aTl = 1 - Math.exp(-TAU * p.turbHi / sr);
     const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * (sharp * sharp + p.chuff * idleB), view = p.view | 0;
     const inLv = p.intake * Math.pow(ld0, 1.5) * (0.15 + rpmN) * 0.9;
@@ -857,7 +865,7 @@ const GBX_RATIOS = [[2.52, 1.88, 1.46, 1.0], [2.2, 1.64, 1.28, 1.0], [2.66, 1.78
 class Gearbox {
   constructor() {
     this.cfg = { ratios: 0, shiftT: 0.45, clutchIn: 0.2, clutchOut: 0.35, fly: 1.7, lift: 0, rev: 0, acc: 0.5, wear: 0.6, syn: 0.55, lash: 0.75,
-      vary: 0.6, judder: 0.4 };
+      vary: 0.6, judder: 0.4, blip: 0, down: 0, early: 0, up: 0, mass: 1 };
     this.seed = ((typeof Date !== 'undefined' && !this.fixedSeed ? Date.now() : 0x2468ACE1) & 0x7fffffff) | 1; this.clunkN = 0; this.grindN = 0;
     this.E = { idle: 950, lim: 6500, shift: 6300 };
     this.reset(950);
@@ -875,23 +883,27 @@ class Gearbox {
   }
   // The driver's intentions until the next shift: where they'll change up, where they'll change down, how fast the foot moves.
   plan() {
-    const v = this.cfg.vary, E = this.E;
-    this.nextShift = Math.max(E.shift - 700, Math.min(E.lim - 50, E.shift + v * (this.gauss() * 220 - 160)));
+    const v = this.cfg.vary, E = this.E, sp = this.shiftPt();
+    this.nextShift = Math.max(sp - 700, Math.min(E.lim - 50, sp + v * (this.gauss() * 220 * sp / E.shift - 160)));
     this.hang = 0;
-    if (this.rnd() < v * 0.12) { this.nextShift = E.lim + 10; this.hang = 0.08 + 0.3 * this.rnd(); }   // caught napping: sits on the limiter a moment
-    this.downAt = ((this.cfg.rev | 0) ? 2900 : 1900) + v * this.gauss() * 300;
+    if (sp > 0.85 * E.lim && this.rnd() < v * 0.12) { this.nextShift = E.lim + 10; this.hang = 0.08 + 0.3 * this.rnd(); }   // caught napping: sits on the limiter a moment
+    this.downAt = (this.cfg.down > 0 ? this.cfg.down : (this.cfg.rev | 0) ? 2900 : 1900) + v * this.gauss() * 300;
     this.press = 0.035 + v * (0.04 + 0.2 * this.rnd());
   }
+  shiftPt() { return this.cfg.up > 0 ? Math.min(this.E.shift, this.cfg.up * this.E.lim) : this.E.shift; }
   engT(rpm, th) { const tc = 0.72 + 0.28 * Math.sin(Math.PI * Math.min(1, rpm / 7200)); return th * 9000 * tc - (400 + 0.45 * rpm) * (1 - 0.6 * th); }
   cap() { const b = this.c < 0.3 ? 0 : Math.min(1, (this.c - 0.3) / 0.45); return 9000 * (1.5 - 0.8 * this.cfg.wear) * Math.pow(b, 1.6); }
   clunk(a) { if (a > 0.03) { this.clunkAmp = Math.min(1, a * (0.75 + 0.5 * this.rnd())); this.clunkN++; } }
   shuffle(a) { this.shufA = Math.min(160, this.shufA + a); this.shufF = (2 + 0.9 * Math.max(0, this.gear - 1)) * (0.9 + 0.2 * this.rnd()); }
   shift(type, to) {
     const v = this.cfg.vary, k = () => Math.max(0.6, 1 + v * 0.4 * this.gauss());
-    this.sh = { type, from: this.gear, to, phase: 'in', t: 0, dc: (this.cfg.rev | 0) === 2, aim: 0, blipDone: false, checked: false,
+    const rv = this.cfg.rev | 0;   // 2: double-clutch every shift (crash box or dead synchros); 3: only coming down
+    this.sh = { type, from: this.gear, to, phase: 'in', t: 0, dc: rv === 2 || (rv === 3 && type === 'down'), aim: 0, blipDone: false, checked: false,
       kIn: k(), kMove: k(), kOut: k(),
       fumble: this.rnd() < v * 0.07 ? 0.2 + 0.3 * this.rnd() : 0,          // missed the gate and had to find it
-      reapply: Math.max(0.3, Math.min(0.75, 0.45 + v * 0.12 * this.gauss())), // how far out the clutch is before the foot goes back down
+      // how far out the clutch is before the foot goes back down; an eager driver is back on it before the clutch bites,
+      // so the revs flare up with a bark and then get dragged down to the new gear with the throttle open
+      reapply: Math.max(0.02, Math.min(0.75, 0.45 - 0.4 * this.cfg.early + v * 0.12 * this.gauss())),
       blipEarly: v * 0.06 * this.gauss() };
     this.maxSlip = 0; this.judF = 8 + 6 * this.rnd();
   }
@@ -901,7 +913,10 @@ class Gearbox {
   }
   step(dt, pedal, E) {
     this.E = E;
-    const cf = this.cfg, n = this.n(), Kv = 20.5, Je = Math.max(0.5, cf.fly);
+    // the pedal may be a bool (floored or off) or a travel 0..1; off means braking
+    const pAmt = typeof pedal === 'number' ? Math.max(0, Math.min(1, pedal)) : (pedal ? 1 : 0);
+    pedal = pAmt > 0.02;
+    const cf = this.cfg, n = this.n(), Kv = 20.5 * Math.max(0.3, cf.mass), Je = Math.max(0.5, cf.fly);
     let sh = this.sh;
     if (this.gear && !pedal && (!sh || sh.phase === 'out') && (this.rpm < E.idle * 0.8 || this.v * this.G(this.gear) < E.idle * 1.05)) { this.sh = sh = null; this.waiting = true; }   // braking hard: clutch in rather than lug it
     this.atLim = this.rpm > E.lim - 60 ? this.atLim + dt : 0;
@@ -925,8 +940,8 @@ class Gearbox {
       } else if (this.c >= 1) {
         const up = this.nextShift > E.lim ? this.atLim > this.hang : this.rpm > this.nextShift;
         if (pedal && this.gear < n && up) this.shift('up', this.gear + 1);
-        else if (!pedal && this.gear > 2 && wi < this.downAt && this.v * this.G(this.gear - 1) < E.shift * 0.85) this.shift('down', this.gear - 1);
-        else if (pedal && this.gear > 1 && wi < 2300) this.shift('down', this.gear - 1);
+        else if (!pedal && this.gear > 2 && wi < this.downAt && this.v * this.G(this.gear - 1) < E.lim * 0.82) this.shift('down', this.gear - 1);
+        else if (pedal && this.gear > 1 && wi < Math.min(2300, 0.62 * this.shiftPt())) this.shift('down', this.gear - 1);
         else if (!pedal && wi < E.idle * 1.35) this.waiting = true;     // rolling to a stop: clutch in before it lugs
         else if (pedal !== this.lastPedal && this.locked) { this.clunk(cf.lash * 0.35); this.shuffle(cf.lash * 35); this.press = 0.035 + cf.vary * (0.04 + 0.2 * this.rnd()); }
       }
@@ -934,21 +949,24 @@ class Gearbox {
     }
     this.lastPedal = pedal;
     // ---- what the driver's right foot is doing
-    let thD = pedal ? 1 : 0;
+    let thD = pedal ? pAmt : 0;
+    if (this.launch && pedal) thD = Math.max(thD, 0.3);   // pulling away on a light foot, the driver still holds a few revs against the clutch
     if (sh) {
       sh.t += dt;
       const ph = sh.phase;
       if (sh.type === 'up') {
-        thD = ph === 'out' && this.c > sh.reapply ? (pedal ? 1 : 0) : (pedal ? cf.lift : 0);
+        // an eager driver comes back on harder than they were cruising, so even a part-throttle shift flares
+        thD = ph === 'out' && this.c > sh.reapply ? (pedal ? pAmt + (1 - pAmt) * cf.early : 0) : (pedal ? Math.min(pAmt, cf.lift) : 0);
       } else {
         thD = 0;
         const blipping = (cf.rev | 0) >= 1 && (sh.dc ? ph === 'dcout' : ph === 'move' && sh.t >= Math.max(0, cf.shiftT * sh.kMove - 0.16 - sh.blipEarly));
         if (blipping && !sh.blipDone) {
           if (!sh.aim) sh.aim = 1 + (1 - cf.acc) * (this.rnd() - 0.5) * 0.5;          // this driver's aim, as a fraction of the right revs
-          const target = this.v * this.G(sh.to) * sh.aim * (sh.dc ? 1.08 : 1.03);      // a little high, as they fall before the clutch bites
+          // a little high, as they fall before the clutch bites; a showy driver stabs well past it and lets the clutch drag it back
+          const target = this.v * this.G(sh.to) * sh.aim * (sh.dc ? 1.08 : 1.03) * (1 + 0.35 * cf.blip);
           if (this.rpm < target - (60 + 0.04 * this.rpm)) thD = 1; else sh.blipDone = true;
         }
-        if (ph === 'out' && this.c > sh.reapply && pedal) thD = 1;
+        if (ph === 'out' && this.c > sh.reapply && pedal) thD = pAmt;
       }
       // ---- clutch and lever
       if (ph === 'in') {
@@ -1074,6 +1092,7 @@ class Gearbox {
     { g: 'exhaust', id: 'revBright', label: 'Rev brightness', min: 0, max: 1.5, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'Pulses are soft and round at idle, but as revs and load rise they leave harder, with steeper fronts, so the harmonics fan up into the kHz range. Zero keeps them as round at speed as at idle.' },
     { g: 'exhaust', id: 'rasp', label: 'Rasp', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2), hint: 'Steepening of strong pulses, which adds edge at full load.' },
     { g: 'exhaust', id: 'turb', label: 'Flow noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
+    { g: 'exhaust', id: 'overrun', label: 'Lift-off loudness', min: 0, max: 1, step: 0.01, def: 0.8, fmt: v => v.toFixed(2), hint: 'How much exhaust carries on when you lift at speed. The pistons still sweep every cylinder out, so a real V8 only drops a few dB and loses some growl; at zero a lift falls into a hole. About 1 matches the Bullitt chase.' },
     { g: 'exhaust', id: 'crackle', label: 'Overrun crackle', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Pops after lift-off above 1,800 rpm.' },
     { g: 'blower', id: 'whine', label: 'Whine level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'lobes', label: 'Lobes per rotor', min: 2, max: 5, step: 1, def: 4, fmt: v => v },
@@ -1094,9 +1113,14 @@ class Gearbox {
     { g: 'gear', id: 'shiftT', label: 'Lever time', min: 0.02, max: 0.8, step: 0.01, def: 0.45, fmt: v => v.toFixed(2) + ' s', hint: 'Time through neutral. Long-throw old boxes and unhurried drivers are slow.' },
     { g: 'gear', id: 'clutchIn', label: 'Clutch in', min: 0.03, max: 0.4, step: 0.01, def: 0.14, fmt: v => v.toFixed(2) + ' s' },
     { g: 'gear', id: 'clutchOut', label: 'Clutch out', min: 0.05, max: 0.6, step: 0.01, def: 0.3, fmt: v => v.toFixed(2) + ' s', hint: 'Slow and smooth, or dumped. Whatever speed mismatch is left when it bites becomes a lurch and an rpm slur.' },
+    { g: 'gear', id: 'mass', label: 'Car weight', min: 0.5, max: 3, step: 0.05, def: 1, fmt: v => v.toFixed(2) + ' \u00d7', hint: 'Heavier and the revs climb more slowly in each gear, so you can hear each shift build. Braking stays the same.' },
     { g: 'gear', id: 'fly', label: 'Flywheel', min: 0.7, max: 2, step: 0.05, def: 0.95, fmt: v => v.toFixed(2) + ' \u00d7', hint: 'Heavy ones make the revs rise and fall slowly: less sag in a shift, lazier blips. About 1 matches recordings of ’60s V8s, which drop roughly 2,000 rpm a second with the clutch in.' },
+    { g: 'gear', id: 'upAt', label: 'Upshift at', min: 0.35, max: 1, step: 0.01, def: 0.97, fmt: v => { try { return Math.min(ENGINES[S.engine].shift, Math.round(v * ENGINES[S.engine].lim / 50) * 50) + ' rpm'; } catch (e) { return Math.round(v * 100) + ' % of redline'; } }, hint: 'Flat out, the driver changes up near the limiter. Chasing through town they short-shift: the Bullitt Mustang changes up at about 2,700 rpm.' },
+    { g: 'gear', id: 'early', label: 'Back on the throttle', min: 0, max: 1, step: 0.05, def: 0, fmt: v => v < 0.05 ? 'once the clutch bites' : v < 0.5 ? 'just before it bites' : 'well before it bites', hint: 'In upshifts. Get back on it before the clutch bites and the revs flare up with a bark, then the clutch drags them down to the new gear with the throttle open. That flare is what makes the Bullitt shifts sound like blips.' },
     { g: 'gear', id: 'lift', label: 'Lift during upshifts', min: 0, max: 1, step: 0.05, def: 0, fmt: v => v === 0 ? 'full lift' : v === 1 ? 'flat shift' : Math.round(v * 100) + ' % throttle', hint: 'Flat-shifting keeps the throttle pinned with the clutch in, so the engine hits the limiter.' },
-    { g: 'gear', id: 'revMatch', label: 'Downshifts', def: 0, opts: [[0, 'Just clutch and drop it in'], [1, 'Blip to match revs'], [2, 'Double-clutch']] },
+    { g: 'gear', id: 'revMatch', label: 'Downshifts', def: 0, opts: [[0, 'Just clutch and drop it in'], [1, 'Blip to match revs'], [2, 'Double-clutch every shift'], [3, 'Double-clutch coming down']] },
+    { g: 'gear', id: 'blip', label: 'Blip size', min: 0, max: 1, step: 0.05, def: 0, fmt: v => v === 0 ? 'on the money' : '+' + Math.round(35 * v) + ' %', hint: 'How far past the right revs the blip goes. A showy driver stabs well past it and the clutch drags the revs back down as it bites: the rising bark and slur of a chase-car downshift.' },
+    { g: 'gear', id: 'down', label: 'Downshift at', min: 1500, max: 4500, step: 50, def: 2900, fmt: v => v + ' rpm', hint: 'Engine speed the driver changes down at when braking. Hard drivers come down early, so each blip lands high.' },
     { g: 'gear', id: 'acc', label: 'Driver accuracy', min: 0, max: 1, step: 0.05, def: 0.5, fmt: v => Math.round(v * 100) + ' %', hint: 'How close the blips land to the right revs.' },
     { g: 'gear', id: 'wear', label: 'Clutch wear', min: 0, max: 1, step: 0.05, def: 0.6, fmt: v => Math.round(v * 100) + ' %', hint: 'A worn clutch holds less torque; near 100 % it slips at full throttle in the high gears.' },
     { g: 'gear', id: 'syn', label: 'Synchro wear', min: 0, max: 1, step: 0.05, def: 0.55, fmt: v => Math.round(v * 100) + ' %', hint: 'Rushed shifts on worn synchros grind. Double-clutching mostly avoids it.' },
@@ -1105,7 +1129,7 @@ class Gearbox {
     { g: 'gear', id: 'judder', label: 'Clutch judder', min: 0, max: 1, step: 0.05, def: 0.45, fmt: v => Math.round(v * 100) + ' %', hint: 'A glazed or oily clutch shudders as it bites, shaking the revs.' },
     { g: 'car', id: 'carMap', label: 'Engine speed comes from', def: 1, opts: [[0, 'The real engine'], [1, 'Virtual gears and road speed'], [2, 'The pedal, CVT-style']], hint: 'Virtual gears is how an EV would do it. CVT-style holds the revs where the pedal puts them while speed rises.' },
     { g: 'car', id: 'lookahead', label: 'Lag compensation', min: 0, max: 250, step: 10, def: 80, fmt: v => v + ' ms', hint: 'Predicts rpm and speed ahead from their trend, to cover the adapter\u2019s polling delay.' },
-    { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: set it for part-throttle driving. Holding the big pedal button floors it; at zero, letting go brakes.' },
+    { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: a steady part throttle. Holding the big pedal button overrides it with however far across you press; at zero, letting go brakes.' },
     { g: 'listen', id: 'volume', label: 'Volume', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => Math.round(v * 100) + ' %' },
     { g: 'listen', id: 'exhaust', label: 'Exhaust level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Balance against the whine.' },
     { g: 'listen', id: 'pos', label: 'Where you stand behind the car', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v < 0.2 ? 'centred' : v > 0.8 ? 'by one tailpipe' : v.toFixed(2), hint: 'Centred hears both banks equally, so their uneven beats cancel into a smooth, big-block note (like most videos shot from behind). Next to one tailpipe you hear mostly one bank: lumpier, more burble.' },
@@ -1118,6 +1142,7 @@ class Gearbox {
   ];
   const ENGINES = [{ blower: 'No blower', lim: 6500, shift: 6300, nc: 8, presets: {
     'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1.5 },
+    '’68 big-block chase car': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.1, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.34, uel: 0.78, spread: 1, ring: 0.3, ringTone: 0.33, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 1, pipe: 2.79, muffler: 3, rasp: 0.11, turb: 0.29, crackle: 0, pos: 1, near: 0.02, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1.33, overrun: 1 },
     'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5, revBright: 1, mfBright: 0.5 },
     'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5, revBright: 1, mfBright: 0.5 },
     'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5, revBright: 1, mfBright: 0.5 },
@@ -1133,7 +1158,7 @@ class Gearbox {
   } }];
   for (const k in ENGINES[0].presets) ENGINES[0].presets[k] = Object.assign({ uel: 0.05, turbine: 0 }, ENGINES[0].presets[k]);
   for (const e of ENGINES) for (const k in e.presets) if (!('spread' in e.presets[k])) e.presets[k].spread = 0;
-  ENGINES.forEach((e, i) => { for (const k in e.presets) e.presets[k] = Object.assign({ bark: i ? 0 : 0.4, barkTone: 0.6, flow: 0, breath: 0, soft: 0, softW: 0.18, nearLp: 190, mfBright: 0, revBright: 0 }, e.presets[k]); });
+  ENGINES.forEach((e, i) => { for (const k in e.presets) e.presets[k] = Object.assign({ bark: i ? 0 : 0.4, barkTone: 0.6, flow: 0, breath: 0, soft: 0, softW: 0.18, nearLp: 190, mfBright: 0, revBright: 0, overrun: i ? 0 : 0.8 }, e.presets[k]); });
   const BLOWER = {
     'GT500 TVS, matched': { whine: 1, lobes: 4, ratio: 2.79, fund: 1, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.5, size: 1, reso: 0.4, cabin: 0.5 },
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
@@ -1189,7 +1214,7 @@ class Gearbox {
   let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
-  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
     'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
@@ -1368,7 +1393,7 @@ class Gearbox {
   }
   async function carStart(simulated) {
     carStop();
-    const link = simulated ? new SimLink(car.sim = new SimCar(), () => (pedal ? 1 : S.simPedal / 100)) : new BleLink();
+    const link = simulated ? new SimLink(car.sim = new SimCar(), () => (pedal ? pedalAmt : S.simPedal / 100)) : new BleLink();
     car.link = link;
     try {
       carStatus(simulated ? 'Starting the simulated car.' : 'Choose your adapter in the Bluetooth list.');
@@ -1425,33 +1450,35 @@ class Gearbox {
     'Worn 4-speed muscle car': { gbRatios: 0, shiftT: 0.45, clutchIn: 0.14, clutchOut: 0.3, fly: 0.95, lift: 0, revMatch: 0, acc: 0.5, wear: 0.6, syn: 0.55, lash: 0.75, consistency: 0.4, judder: 0.45 },
     'Tidy 4-speed, heel-and-toe': { gbRatios: 1, shiftT: 0.3, clutchIn: 0.11, clutchOut: 0.22, fly: 1.1, lift: 0, revMatch: 1, acc: 0.85, wear: 0.15, syn: 0.15, lash: 0.4, consistency: 0.75, judder: 0.05 },
     'Double-clutch, tired synchros': { gbRatios: 0, shiftT: 0.5, clutchIn: 0.15, clutchOut: 0.28, fly: 1.15, lift: 0, revMatch: 2, acc: 0.75, wear: 0.35, syn: 0.85, lash: 0.6, consistency: 0.55, judder: 0.25 },
+    '’68 chase car (Bullitt shifts)': { gbRatios: 1, shiftT: 0.12, clutchIn: 0.08, clutchOut: 0.35, fly: 1.4, lift: 0, revMatch: 3, acc: 0.7, wear: 0.3, syn: 0.3, lash: 0.6, consistency: 0.6, judder: 0.1, blip: 0.3, down: 2600, early: 0.55, upAt: 0.42 },
     'Drag-strip power shift': { gbRatios: 1, shiftT: 0.12, clutchIn: 0.05, clutchOut: 0.07, fly: 1.2, lift: 1, revMatch: 0, acc: 0.7, wear: 0.3, syn: 0.25, lash: 0.85, consistency: 0.65, judder: 0.2 },
     'Modern 6-speed, street': { gbRatios: 2, shiftT: 0.42, clutchIn: 0.12, clutchOut: 0.28, fly: 0.85, lift: 0, revMatch: 1, acc: 0.92, wear: 0.05, syn: 0.05, lash: 0.15, consistency: 0.75, judder: 0.05 },
     'Modern 6-speed, quick hands': { gbRatios: 2, shiftT: 0.16, clutchIn: 0.07, clutchOut: 0.13, fly: 0.85, lift: 0, revMatch: 1, acc: 0.97, wear: 0, syn: 0, lash: 0.12, consistency: 0.88, judder: 0 },
     'Modern 10-speed auto': { gbRatios: 3, shiftT: 0.02, clutchIn: 0.035, clutchOut: 0.07, fly: 0.9, lift: 0.15, revMatch: 1, acc: 1, wear: 0, syn: 0, lash: 0.03, consistency: 0.98, judder: 0 }
   };
+  for (const k in GBOX) GBOX[k] = Object.assign({ blip: 0, down: GBOX[k].revMatch ? 2900 : 1900, early: 0, upAt: 0.97 }, GBOX[k]);
   addPresets('presetsG', GBOX);
   const gbx = new Gearbox();
-  const gbxCfg = () => ({ ratios: S.gbRatios, shiftT: S.shiftT, clutchIn: S.clutchIn, clutchOut: S.clutchOut, fly: S.fly, lift: S.lift, rev: S.revMatch, acc: S.acc, wear: S.wear, syn: S.syn, lash: S.lash, vary: 1 - S.consistency, judder: S.judder });
+  const gbxCfg = () => ({ ratios: S.gbRatios, shiftT: S.shiftT, clutchIn: S.clutchIn, clutchOut: S.clutchOut, fly: S.fly, lift: S.lift, rev: S.revMatch, acc: S.acc, wear: S.wear, syn: S.syn, lash: S.lash, vary: 1 - S.consistency, judder: S.judder, blip: S.blip, down: S.down, early: S.early, up: S.upAt, mass: S.mass });
   const sim = { load: 0, rpm: 950, cut: 0, spd: 0 };
-  let mode = 'drive', pedal = false;
+  let mode = 'drive', pedal = false, pedalAmt = 0, pedalText = 'Hold to accelerate';   // pedal: pressed at all; pedalAmt: how far, 0..1
   function resetSim() { Object.assign(sim, { load: 0, rpm: S.idle, cut: 0, spd: 0 }); gbx.set(gbxCfg()); gbx.reset(S.idle); }
   function stepRev(dt) {
     // Free revving in neutral, with a fuel-cut limiter.
     const lim = ENGINES[S.engine].lim;
     if (sim.cut > 0) sim.cut -= dt;
-    const thr = pedal && sim.cut <= 0;
-    if (thr) sim.rpm += dt * 11000 * Math.max(0.15, 1 - sim.rpm / (lim + 1100));
-    else sim.rpm -= dt * ((sim.rpm - S.idle) * 0.9 + (sim.rpm > S.idle + 60 ? 700 : 0));
+    // Part throttle settles where the push balances the drag; full throttle runs to the limiter.
+    const p = sim.cut > 0 ? 0 : pedalAmt, thr = p > 0;
+    sim.rpm += dt * (11000 * p * Math.max(0.15, 1 - sim.rpm / (lim + 1100)) - (1 - p) * ((sim.rpm - S.idle) * 0.9 + (sim.rpm > S.idle + 60 ? 700 : 0)));
     if (sim.rpm >= lim) { sim.rpm = lim; sim.cut = 0.07; }
     if (sim.rpm < S.idle) sim.rpm = S.idle;
-    sim.load += ((thr ? 0.7 : 0) - sim.load) * Math.min(1, dt * (thr ? 14 : 18));
+    sim.load += (0.7 * p - sim.load) * Math.min(1, dt * (thr ? 14 : 18));
     sim.spd = 0;
     return sim.rpm;
   }
   const HINTS = {
-    drive: 'Hold the pedal or the space bar. A simulated driver shifts the gearbox set up under Gearbox and driver. Let go to brake and hear the downshifts.',
-    rev: 'Neutral. Tap the pedal for blips, hold it to hit the limiter. Leave it alone to hear the idle lope.',
+    drive: 'Hold the pedal: the further right you press, the more throttle, and you can slide while you hold. Space floors it; keys 1 to 9 hold 10 to 90 %. A simulated driver works the gearbox set up under Gearbox and driver. Let go to brake and hear the downshifts.',
+    rev: 'Neutral. Tap the pedal for blips; part throttle (further left, or keys 1 to 9) holds the revs up, full throttle hits the limiter. Leave it alone to hear the idle lope.',
     manual: 'Set engine speed and load yourself with the first two sliders under Engine.',
     car: 'Engine speed and load come from a car. With the simulated car, hold the pedal to floor it or use the pedal slider below.'
   };
@@ -1464,10 +1491,10 @@ class Gearbox {
     $('carPanel').hidden = m !== 'car';
     if (m !== 'car') { carStop(); if (car.sim) { car.sim = null; } carStatus('Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or in Bluefy on iPhone.'); }
     $('pedal').disabled = m === 'manual';
-    $('pedal').textContent = m === 'rev' ? 'Hold to rev' : 'Hold to accelerate';
+    pedalText = m === 'rev' ? 'Hold to rev' : 'Hold to accelerate';
     SPEC[0].input.disabled = SPEC[1].input.disabled = m !== 'manual';
     $('modeHint').textContent = HINTS[m];
-    pedal = false; $('pedal').classList.remove('down');
+    press(0);
     resetSim();
   }
   function setView(v) {
@@ -1486,6 +1513,7 @@ class Gearbox {
     $('engEJ').setAttribute('aria-pressed', e === 1);
     if (loadDefaults) { const E = ENGINES[e]; loadPreset(E.presets[Object.keys(E.presets)[0]]); loadPreset(BLOWER[E.blower]); }
     buildEnginePresets();
+    show(SPEC.find(x => x.id === 'upAt'));   // shown in rpm, which depends on the engine
     resetSim();
     apply();
   }
@@ -1494,17 +1522,30 @@ class Gearbox {
   $('viewCabin').addEventListener('click', () => setView(0));
   $('viewOut').addEventListener('click', () => setView(1));
   const pd = $('pedal');
-  const press = on => { if (mode === 'manual' || (mode === 'car' && !car.sim)) return; pedal = on; pd.classList.toggle('down', on); };
-  pd.addEventListener('pointerdown', e => { e.preventDefault(); try { pd.setPointerCapture(e.pointerId); } catch (x) {} press(true); });
-  pd.addEventListener('pointerup', () => press(false));
-  pd.addEventListener('pointercancel', () => press(false));
-  pd.addEventListener('lostpointercapture', () => press(false));
+  // An analogue pedal: how far across the button you press is how far down the pedal goes; slide while holding to
+  // feather it. The right-hand end is full throttle.
+  function press(a) {
+    if (a > 0 && (mode === 'manual' || (mode === 'car' && !car.sim))) return;
+    pedalAmt = Math.max(0, Math.min(1, a)); pedal = pedalAmt > 0;
+    pd.classList.toggle('down', pedal); pd.style.setProperty('--p', pedalAmt);
+    $('pedalLbl').textContent = pedal ? 'Throttle ' + Math.round(pedalAmt * 100) + ' %' : pedalText;
+  }
+  let pedalPtr = null, pedalKey = null;
+  const travel = e => { const r = pd.getBoundingClientRect(); return Math.max(0.05, Math.min(1, (e.clientX - r.left) / (r.width * 0.92))); };
+  pd.addEventListener('pointerdown', e => { e.preventDefault(); if (pd.disabled) return; pedalPtr = e.pointerId; try { pd.setPointerCapture(e.pointerId); } catch (x) {} press(travel(e)); });
+  pd.addEventListener('pointermove', e => { if (e.pointerId === pedalPtr) press(travel(e)); });
+  const lift = e => { if (e.pointerId === pedalPtr) { pedalPtr = null; press(0); } };
+  pd.addEventListener('pointerup', lift);
+  pd.addEventListener('pointercancel', lift);
+  pd.addEventListener('lostpointercapture', lift);
   window.addEventListener('keydown', e => {
-    if (e.code !== 'Space' || mode === 'manual' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
-    e.preventDefault(); if (!e.repeat) press(true);
+    if (mode === 'manual' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
+    const a = e.code === 'Space' ? 1 : /^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) / 10 : 0;
+    if (!a) return;
+    e.preventDefault(); if (!e.repeat) { pedalKey = e.code; press(a); }
   });
-  window.addEventListener('keyup', e => { if (e.code === 'Space') press(false); });
-  window.addEventListener('blur', () => press(false));
+  window.addEventListener('keyup', e => { if (e.code === pedalKey) { pedalKey = null; press(0); } });
+  window.addEventListener('blur', () => { pedalPtr = pedalKey = null; press(0); });
 
   // ---- Spectrogram ------------------------------------------------------------
   const cv = $('spec'), g2 = cv.getContext('2d');
@@ -1552,7 +1593,7 @@ class Gearbox {
     let rpm, load, spd = 0, carGear = '';
     if (mode === 'drive') {
       const E = ENGINES[S.engine], k = Math.max(1, Math.round(dt / 0.001));
-      for (let i = 0; i < k; i++) gbx.step(dt / k, pedal, { idle: S.idle, lim: E.lim, shift: E.shift });
+      for (let i = 0; i < k; i++) gbx.step(dt / k, pedalAmt, { idle: S.idle, lim: E.lim, shift: E.shift });
       rpm = gbx.rpmOut; load = gbx.loadOut; spd = Math.min(1, gbx.v / 9000);
     }
     else if (mode === 'rev') { rpm = stepRev(dt); load = sim.load; }

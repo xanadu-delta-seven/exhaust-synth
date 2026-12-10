@@ -13,14 +13,16 @@ You can listen from **behind the car** or **in the cabin**. Behind the car, you 
 
 The reference V8 sound is a classic muscle-car idle: the **Muscle car idle ('68 Hemi)** preset was fitted to a recording of a '68 Charger 426 Hemi, filmed from behind the car.
 
+For driving, the **'68 big-block chase car** engine preset and the **'68 chase car (Bullitt shifts)** gearbox preset are modelled on the car chase in *Bullitt* (1968). The engine's harmonic balance was fitted to a steady stretch of the chase soundtrack. The shifts were measured from the film: the driver short-shifts a close-ratio 4-speed at about 2,700 rpm and is back on the throttle before the clutch bites, so the revs sag, flare back up with a bark, then get dragged down to the new gear.
+
 It started as a sound study for a DIY off-road EV muscle car, where the goal is to play it through the car's speakers from a phone.
 
 ## Modes
 
 | Mode | What it does |
 |---|---|
-| **Drive** | Hold the pedal (or the space bar). A simulated driver works the gearbox: clutch, lever, rev-matching, missed shifts, the lot. Let go to brake and hear the downshifts. |
-| **Rev** | Neutral. Tap for blips, hold to hit the limiter, or leave it alone to hear the idle lope. |
+| **Drive** | Hold the pedal. It's analogue: the further right you press, the more throttle, and you can slide while holding. The space bar floors it, and keys 1 to 9 hold 10 to 90 %. A simulated driver works the gearbox: clutch, lever, rev-matching, missed shifts, the lot. Let go to brake and hear the downshifts. |
+| **Rev** | Neutral. Tap for blips, hold part throttle to keep the revs up, floor it to hit the limiter, or leave it alone to hear the idle lope. |
 | **Manual** | Set engine speed and load yourself with the first two sliders. |
 | **Car** | Engine speed and pedal come from a real car through a Bluetooth LE OBD-II adapter, or from a simulated car for testing. |
 
@@ -38,12 +40,12 @@ The adapter is polled for engine speed and accelerator position, and the synth p
 ## How it works (short version)
 
 - **Firing:** each cylinder fires on its real firing order and angle. Cycle-to-cycle variation, cam lope, partial burns at idle and firing jitter keep it from sounding mechanical.
-- **Gas flow:** each pulse reaches the tailpipe as a rounded swell, the piston keeps pushing gas between firings, and soft turbulence rides on the flow. The idle breathes like a wind instrument instead of thumping like a drum. Each firing also has a small bright crack that leaks through the mufflers at idle.
+- **Gas flow:** each pulse reaches the tailpipe as a rounded swell, the piston keeps pushing gas between firings, and soft turbulence rides on the flow. On a lift at speed the pistons still sweep every cylinder out, so the note drops a few dB instead of falling into a hole (the **Lift-off loudness** slider). The idle breathes like a wind instrument instead of thumping like a drum. Each firing also has a small bright crack that leaks through the mufflers at idle.
 - **Headers:** runners with reflections, unequal lengths (EJ), and position-dependent paths on cast log manifolds.
 - **Crossover:** none, H-pipe, X-pipe or single pipe.
 - **Stopped-pipe resonance:** the exhaust is closed at the valves and open at the tailpipe, so it rings only on odd modes, like a stopped organ pipe. That's the hollow hum between firings at idle. Fast gas flow weakens the ring.
 - **Mufflers, tailpipe and listener:** muffler filters, radiation from the tailpipe, the close-up low end of the exhaust jet, and the ground. In the cabin, body boom, pipe and floor rumble, engine vibration, and road and wind noise take over.
-- **Drivetrain:** two inertias (engine and car) joined by a friction clutch, and a shift sequence: clutch in, lever, optional double-clutch and blip, clutch out. Synchro grind, driveline clunk, judder and shuffle are included, and each shift is randomised so no two are alike.
+- **Drivetrain:** two inertias (engine and car) joined by a friction clutch, and a shift sequence: clutch in, lever, optional double-clutch and blip, clutch out. The driver can double-clutch every shift or only coming down, blip past the right revs and let the clutch drag them back, change up and down early or late, and get back on the throttle before the clutch bites. A car-weight setting slows the revs in each gear. Synchro grind, driveline clunk, judder and shuffle are included, and each shift is randomised so no two are alike.
 
 The model was calibrated against real recordings: shift timing and rev sag, the balance of engine harmonics, bass versus mids, hiss versus tone, and idle character. The muscle-car idle preset was found by an automatic search that scored hundreds of variations against the reference recording.
 
