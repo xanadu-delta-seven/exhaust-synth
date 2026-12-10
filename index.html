@@ -704,7 +704,9 @@ class EngineDSP {
 // ---- OBD-II through an ELM327-type adapter --------------------------------------
 // Bluetooth LE adapters expose a serial-like service. These are the common ones; the browser only lets the page
 // open services listed up front, so extra entries are harmless.
-const OBD_SERVICES = [0xfff0, 0xffe0, 0x18f0, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+// Always full 128-bit strings: Bluefy on iPhone refuses the whole request (with a bare "2") if any are short numbers.
+const U16 = h => '0000' + h + '-0000-1000-8000-00805f9b34fb';
+const OBD_SERVICES = [U16('fff0'), U16('ffe0'), U16('18f0'), 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
 
 // Describe whatever a browser threw, even when it isn't a proper Error (Bluefy sometimes rejects with bare values).
 function errText(e) {
@@ -721,11 +723,18 @@ class BleLink {
   async connect(log) {
     log = log || (() => {});
     if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, open the page in Bluefy or with the WebBLE extension; on a computer or Android, use Chrome.');
-    try { this.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: OBD_SERVICES }); }
+    const pick = opts => navigator.bluetooth.requestDevice(opts);
+    const blocked = e => e && (e.name === 'SecurityError' || e.name === 'NotAllowedError');
+    try { this.dev = await pick({ acceptAllDevices: true, optionalServices: OBD_SERVICES }); }
     catch (e) {
       if (e && e.name === 'NotFoundError') throw new Error('No adapter chosen.');
-      if (e && (e.name === 'SecurityError' || e.name === 'NotAllowedError')) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site, and check the browser is allowed to use Bluetooth.');
-      throw new Error('The Bluetooth list did not open (' + errText(e) + '). Check Bluetooth is on and the browser is allowed to use it.');
+      if (blocked(e)) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site, and check the browser is allowed to use Bluetooth.');
+      // some browsers choke on the service list; ask once more without it before giving up
+      try { this.dev = await pick({ acceptAllDevices: true }); }
+      catch (e2) {
+        if (e2 && e2.name === 'NotFoundError') throw new Error('No adapter chosen.');
+        throw new Error('The Bluetooth list did not open (' + errText(e) + (errText(e2) !== errText(e) ? '; then ' + errText(e2) : '') + '). Check Bluetooth is on and the browser is allowed to use it.');
+      }
     }
     this.name = this.dev.name || 'adapter';
     // Opening the link can fail the first time on phones, so try a few times before giving up.
