@@ -362,7 +362,7 @@ class EngineDSP {
     this.evD[k] = 0.5 * rev; this.evS[k] = p.softW * rev;
     this.evW[k] = 0.17 * rev + 0.0006;
     // harder pulses (more revs, more load) leave with steeper fronts
-    const hard = Math.min(1, p.revBright * (0.75 * Math.max(0, Math.min(1, (map - 0.7) / 0.8)) + 0.9 * Math.max(0, Math.min(1, rpm / 6500) - 0.1)));
+    const hard = Math.min(1, p.revBright * (0.6 * Math.max(0, Math.min(1, (map - 0.7) / 0.8)) + 1.5 * Math.max(0, Math.min(1, rpm / 6500) - 0.1)));
     this.evR[k] = this.evW[k] * Math.max(0.08, 0.45 - 0.3 * Math.min(1, map / 1.6) - 0.2 * p.chop * idleF) * (1 - 0.7 * hard) * (1 + p.unsteady * 0.25 * this.rnd());
     this.evC[k] = 0.21 * (1 - 0.8 * hard);   // spark timing never quite repeats
     this.pend[k] = 0.72 * rev;
@@ -443,11 +443,11 @@ class EngineDSP {
     // ...except at idle: with the throttle shut the exhaust side is near atmospheric, so a cammed engine's blowdown
     // still leaves the valve choked and steep-fronted, and each firing cracks rather than thuds
     const idleB = Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 1300)) * Math.max(0, 1 - ld0 / 0.3);
-    const aD = 1 - Math.exp(-TAU * (180 + (1500 + 2500 * p.revBright) * Math.pow(sharp, 1.5) + (300 + 900 * p.revBright) * rpmN + 1100 * p.chop * idleB) / sr);
+    const aD = 1 - Math.exp(-TAU * (180 + (1500 + 2500 * p.revBright) * Math.pow(sharp, 1.5) + (300 + 2200 * p.revBright) * rpmN + 1100 * p.chop * idleB) / sr);
     // Rounding is an idle thing: a gentle blowdown from low cylinder pressure. As revs and load rise the pulses come out
     // harder and keep steep fronts (the gas wave even sharpens as it travels when it is loud), so the rounding gives way
     // and the harmonics reach up into the kHz range, the way real revs fan out on a spectrogram.
-    const softE = p.soft * Math.max(0, 1 - p.revBright * (0.75 * Math.max(0, Math.min(1, (mapB - 0.7) / 0.8)) + 0.9 * Math.max(0, rpmN - 0.1)));
+    const softE = p.soft * Math.max(0, 1 - p.revBright * (0.6 * Math.max(0, Math.min(1, (mapB - 0.7) / 0.8)) + 1.5 * Math.max(0, rpmN - 0.1)));
     const aTl = 1 - Math.exp(-TAU * p.turbHi / sr);
     const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * (sharp * sharp + p.chuff * idleB), view = p.view | 0;
     const inLv = p.intake * Math.pow(ld0, 1.5) * (0.15 + rpmN) * 0.9;
@@ -1117,13 +1117,13 @@ class Gearbox {
     { g: 'listen', id: 'cabin', label: 'Whine cabin filter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => (cabinHz(v) / 1000).toFixed(1) + ' kHz' }
   ];
   const ENGINES = [{ blower: 'No blower', lim: 6500, shift: 6300, nc: 8, presets: {
-    'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1 },
-    'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5 },
-    'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5 },
-    'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5 },
-    'True dual': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 0, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.6 },
-    'Mild cam, factory exhaust': { idle: 680, cam: 0.12, cv: 0.04, boost: 0.6, intake: 0.4, mech: 0.12, primary: 0.45, cross: 1, pipe: 3, muffler: 2, rasp: 0.15, turb: 0.3, crackle: 0.03, shell: 0.4 },
-    '’60s V8, cast manifolds': { idle: 700, cam: 0.45, cv: 0.07, boost: 0.6, intake: 0.55, mech: 0.3, primary: 0.35, spread: 0.6, cross: 0, pipe: 2.6, muffler: 0, rasp: 0.3, turb: 0.45, crackle: 0.2, shell: 0.6 }
+    'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1.5 },
+    'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5, revBright: 1, mfBright: 0.5 },
+    'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5, revBright: 1, mfBright: 0.5 },
+    'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5, revBright: 1, mfBright: 0.5 },
+    'True dual': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 0, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.6, revBright: 1, mfBright: 0.5 },
+    'Mild cam, factory exhaust': { idle: 680, cam: 0.12, cv: 0.04, boost: 0.6, intake: 0.4, mech: 0.12, primary: 0.45, cross: 1, pipe: 3, muffler: 2, rasp: 0.15, turb: 0.3, crackle: 0.03, shell: 0.4, revBright: 0.6, mfBright: 0.2 },
+    '’60s V8, cast manifolds': { idle: 700, cam: 0.45, cv: 0.07, boost: 0.6, intake: 0.55, mech: 0.3, primary: 0.35, spread: 0.6, cross: 0, pipe: 2.6, muffler: 0, rasp: 0.3, turb: 0.45, crackle: 0.2, shell: 0.6, revBright: 1, mfBright: 0.5 }
   } }, { blower: 'No blower', lim: 6900, shift: 6700, nc: 4, presets: {
     'STI, UEL, cat-back': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.5, cross: 3, pipe: 2.8, muffler: 1, rasp: 0.3, turb: 0.4, crackle: 0.15, turbine: 0.6, shell: 0.5 },
     'STI, UEL, stock exhaust': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.5, cross: 3, pipe: 2.8, muffler: 2, rasp: 0.2, turb: 0.3, crackle: 0.05, turbine: 0.6, shell: 0.35 },
