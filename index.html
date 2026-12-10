@@ -250,7 +250,7 @@ class EngineDSP {
     this.mf = [mk(5), mk(5)]; this.mfType = -1; this.mfG = 1; this.mfC = 0; this.gM = 0.38;
     this.rad = [0, 0, 0, 0]; this.nf1 = [0, 0]; this.nf2 = [0, 0]; this.nh = [0, 0, 0, 0]; this.nfo = [0, 0]; this.mlp = [0, 0]; this.mfFc = 200; this.mfLeak = 0.06;                 // tailpipe radiation one-pole HP states (x1, y1 per side)
     this.cab = mk(3); this.leak = new Bq().set('lp', 2500, 0.7, 0, sr);
-    this.cab[0].set('lp', 400, 0.6, 0, sr); this.cab[1].set('pk', 46, 1.2, 6, sr); this.cabLp = 0; this.fw = 0; this.vibLp = 0; this.cab[2].set('pk', 95, 2, 3, sr);
+    this.cab[0].set('lp', 400, 0.6, 0, sr); this.cab[1].set('pk', 46, 1.2, 6, sr); this.cabLp = 0; this.fw = 0; this.vibLp = 0; this.msO = 1e-9; this.msC = 1e-9; this.gC = 1; this.gndE = new Bq().set('ls', 110, 0.7, 7, sr); this.subE = new Bq().set('hp', 24, 0.7, 0, sr); this.cab[2].set('pk', 95, 2, 3, sr);
     this.inBp = new Bq().set('bp', 750, 0.9, 0, sr);
     this.clk = [new Bq().set('bp', 4300, 9, 0, sr), new Bq().set('bp', 6800, 7, 0, sr)];
     this.br = 0; this.cn = 0;
@@ -376,6 +376,7 @@ class EngineDSP {
     // tailpipe end is open (reflects inverted), so the system rings on odd modes only, c/4L, 3c/4L, 5c/4L..., like a
     // stopped organ pipe. The open end reflects low notes almost completely, so they hum on between firings.
     const flowH = 0.35 * p.flow, aBrM = 1 - Math.exp(-TAU * 8 / sr), aBrH = 1 - Math.exp(-TAU * 45 / sr), aBrL = 1 - Math.exp(-TAU * 480 / sr);
+    const aMs = 1 - Math.exp(-1 / (2 * sr)), capC = 2.5, exGo = p.exhaust * 1.65;
     const fcL = 250 + 1550 * p.ringTone, aBk = Math.exp(-1 / ((0.002 + 0.01 * p.barkTone) * sr)), aBkS = 1 - Math.exp(-1 / ((0.0012 + 0.005 * p.barkTone) * sr));
     const aP = 1 - Math.exp(-TAU * 3500 / sr), aM = 1 - Math.exp(-TAU * fcL / sr), aH = 1 - Math.exp(-TAU * 250 / sr);
     const aT = 1 / (1 + TAU * p.turbLo / sr), aRad = 1 / (1 + TAU * 1800 / sr), aMf = 1 - Math.exp(-TAU * this.mfFc * (1 + 2 * p.mfBright) / sr), mfLk = this.mfLeak + (1 - this.mfLeak) * 0.5 * p.mfBright, aCab = 1 - Math.exp(-TAU * 100 / sr), aFw = 1 - Math.exp(-TAU * 900 / sr);
@@ -611,13 +612,20 @@ class EngineDSP {
         // firing pulses shake the block; the mounts and body pass mostly the firing order and its first harmonics
         const fc = TAU * nc * cyc, vib = p.vib * vibA * (Math.sin(fc) + 0.15 * Math.sin(2 * fc + 0.6) + 0.05 * Math.sin(3 * fc + 1.7));
         this.vibLp += (vib - this.vibLp) * aCab * 1.8;
-        const v = body * exG * 2.2 + this.vibLp * exG + this.fw * inG * 1.3 + road + fx * 0.25 + ck * 0.55;
+        let v = body * exG * 2.2 + this.vibLp * exG + this.fw * inG * 1.3 + road + fx * 0.25 + ck * 0.55;
+        // Keep the cabin within about 8 dB of how loud the same engine is from behind the car. Some combinations
+        // (very rounded pulses whose firing note lands on the 46 Hz body boom) otherwise turn the cabin into one
+        // overwhelming drone that clips. Slow, so revs still swell and fade normally.
+        const nkE = p.near * p.nearK, oEq = this.subE.run(this.gndE.run(outs[0] + nkE * this.nfo[0] + 0.5 * (outs[1] + nkE * this.nfo[1]))) * exGo;
+        this.msO += (oEq * oEq - this.msO) * aMs; this.msC += (v * v - this.msC) * aMs;
+        this.gC += (Math.min(1, capC * Math.sqrt(this.msO / (this.msC + 1e-12))) - this.gC) * aMs;
+        v *= this.gC;
         oL = v; oR = v;
       }
-      // soft ceiling: transparent below 0.7, rounds off anything hotter so extreme settings saturate gently instead of
-      // slamming the limiter (or clipping at the output)
-      outL[i] = oL > 0.7 ? 0.7 + 0.3 * Math.tanh((oL - 0.7) / 0.3) : oL < -0.7 ? -0.7 - 0.3 * Math.tanh((-oL - 0.7) / 0.3) : oL;
-      outR[i] = oR > 0.7 ? 0.7 + 0.3 * Math.tanh((oR - 0.7) / 0.3) : oR < -0.7 ? -0.7 - 0.3 * Math.tanh((-oR - 0.7) / 0.3) : oR;
+      // safety ceiling: untouched up to full scale (the limiter after this handles normal loud playing cleanly), then
+      // rounds off so only truly runaway settings saturate, and never past 1.5
+      outL[i] = oL > 1 ? 1 + 0.5 * Math.tanh((oL - 1) / 0.5) : oL < -1 ? -1 - 0.5 * Math.tanh((-oL - 1) / 0.5) : oL;
+      outR[i] = oR > 1 ? 1 + 0.5 * Math.tanh((oR - 1) / 0.5) : oR < -1 ? -1 - 0.5 * Math.tanh((-oR - 1) / 0.5) : oR;
 
       // ---- blower whine (ported unchanged from the whine synth, minus its engine bed)
       this.gA1 += (gT1 - this.gA1) * kA; this.gA2 += (gT2 - this.gA2) * kA;
