@@ -1,0 +1,1509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LS and EJ Exhaust Synth</title>
+<meta name="claude:search" content="A browser synthesizer that models two engines from first principles: a cammed cross-plane V8 with long-tube headers, an H-pipe and a roots-type supercharger, and a turbocharged flat-four boxer with unequal-length headers. Hold a pedal to drive through a simulated manual gearbox with clutch slip, rev-matched or double-clutched downshifts, synchro grind and driveline clunk, or free-rev in neutral, switch between cabin and outside-the-car listening, or drive it from a real car through a Bluetooth OBD-II adapter, and tune cam lumpiness, runner and pipe lengths, turbine damping, mufflers and blower whine. Dark scrolling spectrogram on a grey test-bench panel. Also known as an engine sound simulator or exhaust note generator.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: shop test bench, matter-of-fact. IDEA: a dyno-cell control panel, sibling of the whine synth.
+   PICTURE: the live spectrogram. COLOUR and TYPE: steel grey, near-black scope, one hot orange; Barlow Condensed over Plex.
+   LAYOUT: transport and pedal left, scope right, tuning groups below, settings export last. */
+:root {
+  --bg: #e9ecef; --panel: #f7f8f9; --ink: #1a1f25; --muted: #5b6672; --line: #cfd5db;
+  --accent: #c8401a; --accent-ink: #ffffff; --scope: #101317;
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #121519; --panel: #1b2026; --ink: #e8ecef; --muted: #93a0ad; --line: #2c343d; --accent: #ff7a3d; --accent-ink: #1a0d06; --scope: #0b0d10; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #121519; --panel: #1b2026; --ink: #e8ecef; --muted: #93a0ad; --line: #2c343d; --accent: #ff7a3d; --accent-ink: #1a0d06; --scope: #0b0d10; color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 400 15px/1.45 var(--font-body); padding: 24px 16px 48px; overflow-x: clip; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+main { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+h2 { font: 600 17px/1 var(--font-display); letter-spacing: .08em; text-transform: uppercase; margin: 0; color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.hint { color: var(--muted); font-size: 13px; margin: 0; }
+button { font: 500 14px/1 var(--font-body); color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; cursor: pointer; min-height: 40px; }
+button:hover { border-color: var(--muted); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; flex: 1; }
+button[aria-pressed="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+</style>
+</head>
+<body>
+<main>
+  <style>
+    header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+    h1 { font: 600 34px/1.05 var(--font-display); letter-spacing: .01em; text-transform: uppercase; margin: 0; text-wrap: balance; }
+    header p { margin: 0; color: var(--muted); max-width: 72ch; }
+    @media (max-width: 720px) { h1 { font-size: 28px; } }
+  </style>
+  <header>
+    <h1>LS and EJ Exhaust Synth</h1>
+    <p>Two engines, computed sample by sample from engine speed and load with no recordings: a cross-plane V8 (a cammed LS with long tubes, or a ’60s V8 on cast manifolds) with an optional roots blower, and a Subaru EJ flat-four with unequal-length headers into a turbo. Both are first-principles models, so expect to tune them by ear and against clips. Car mode drives either engine from a real car through a Bluetooth OBD-II adapter.</p>
+  </header>
+
+  <style>
+    .top { display: grid; grid-template-columns: minmax(270px, 350px) minmax(0, 1fr); gap: 16px; }
+    .bench { display: flex; flex-direction: column; gap: 12px; }
+    .seg button { flex: 1; }
+    #pedal { width: 100%; padding: 22px 12px; font: 600 22px/1 var(--font-display); letter-spacing: .06em; text-transform: uppercase; border-width: 2px; user-select: none; -webkit-user-select: none; touch-action: none; }
+    #pedal.down { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+    #pedal:disabled { opacity: .4; cursor: default; }
+    .gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
+    .gauges div { display: flex; flex-direction: column; gap: 2px; }
+    .gauges dt { color: var(--muted); font-size: 13px; }
+    .gauges dd { margin: 0; font: 500 20px/1.1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .gauges dd small { font-size: 13px; color: var(--muted); font-weight: 400; }
+    .scopewrap { display: flex; flex-direction: column; gap: 10px; }
+    .scope { position: relative; background: var(--scope); border-radius: 4px; overflow: hidden; flex: 1; min-height: 280px; max-height: 520px; }
+    .scope canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .scope .tick { position: absolute; left: 6px; transform: translateY(-50%); font: 400 11px/1 var(--font-mono); color: #aeb8c2; pointer-events: none; }
+    .scope .msg[hidden] { display: none; }
+    .scope .msg { position: absolute; inset: 0; display: grid; place-items: center; color: #aeb8c2; font-size: 14px; text-align: center; padding: 16px; }
+    .carpanel { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+    .carpanel[hidden] { display: none; }
+    .presets { align-items: center; }
+    .presets span { font-size: 13px; color: var(--muted); width: 100%; }
+    .ref { align-items: center; }
+    .ref label { font-weight: 500; }
+    .ref input { flex: 1; font: 400 13px var(--font-body); color: var(--muted); }
+    @media (max-width: 760px) { .top { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+  <section class="top">
+    <div class="panel bench">
+      <div class="row"><button id="power" class="primary" type="button">Start audio</button></div>
+      <p class="hint" id="audioStatus" aria-live="polite">Audio is off.</p>
+      <div class="row seg" role="group" aria-label="Engine">
+        <button id="engLS" type="button" aria-pressed="true">V8</button>
+        <button id="engEJ" type="button" aria-pressed="false">Subaru EJ</button>
+      </div>
+      <div class="row seg" role="group" aria-label="Control mode">
+        <button id="modeDrive" type="button" aria-pressed="true">Drive</button>
+        <button id="modeRev" type="button" aria-pressed="false">Rev</button>
+        <button id="modeManual" type="button" aria-pressed="false">Manual</button>
+        <button id="modeCar" type="button" aria-pressed="false">Car</button>
+      </div>
+      <button id="pedal" type="button">Hold to accelerate</button>
+      <p class="hint" id="modeHint">Hold the pedal or the space bar.</p>
+      <div class="row seg" role="group" aria-label="Listening position">
+        <button id="viewCabin" type="button" aria-pressed="true">In the cabin</button>
+        <button id="viewOut" type="button" aria-pressed="false">Behind the car</button>
+      </div>
+      <dl class="gauges">
+        <div><dt>Engine speed</dt><dd><span id="gRpm">950</span> <small>rpm</small></dd></div>
+        <div><dt>Gear</dt><dd id="gGear">1</dd></div>
+        <div><dt>Load</dt><dd><span id="gLoad">0</span> <small>%</small></dd></div>
+        <div><dt>Boost</dt><dd><span id="gBoost">0.0</span> <small>psi</small></dd></div>
+        <div><dt>Firing frequency</dt><dd><span id="gFire">63</span> <small>Hz</small></dd></div>
+        <div><dt>Whine base tone</dt><dd><span id="gLobe">0</span> <small>Hz</small></dd></div>
+      </dl>
+      <div id="carPanel" class="carpanel" hidden>
+        <h2>Car link</h2>
+        <div class="row seg">
+          <button id="carConnect" type="button">Connect adapter</button>
+          <button id="carSim" type="button">Simulated car</button>
+        </div>
+        <p class="hint" id="carStatus" aria-live="polite">Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or in Bluefy on iPhone.</p>
+        <dl class="gauges">
+          <div><dt>Car engine</dt><dd><span id="cRpm">&ndash;</span> <small>rpm</small></dd></div>
+          <div><dt>Road speed</dt><dd><span id="cSpd">&ndash;</span> <small>mph</small></dd></div>
+          <div><dt>Pedal</dt><dd><span id="cPed">&ndash;</span> <small>%</small></dd></div>
+          <div><dt>Updates</dt><dd><span id="cRate">&ndash;</span> <small>per s</small></dd></div>
+        </dl>
+        <div class="group" id="g-car"></div>
+      </div>
+    </div>
+    <div class="panel scopewrap">
+      <h2>Spectrogram, 20 Hz to 12 kHz</h2>
+      <div class="scope" id="scope">
+        <canvas id="spec" width="760" height="300" aria-label="Scrolling spectrogram of the synth output"></canvas>
+        <div class="msg" id="scopeMsg">Press Start audio. The idle lope shows as wobbling lines at the bottom; the bright rising line under load is the firing frequency. Switching engine loads that engine’s first preset.</div>
+      </div>
+      <div class="row presets" id="presetsE"></div>
+      <div class="row presets" id="presetsB"><span>Blower</span></div>
+      <div class="row ref">
+        <label for="refFile">Reference clip</label>
+        <input type="file" id="refFile" accept="audio/*,video/*">
+        <button id="refPlay" type="button" disabled>Play clip</button>
+      </div>
+      <p class="hint" id="refHint">Load a recording to see it in the same spectrogram. The synth mutes while it plays. The file stays in your browser.</p>
+    </div>
+  </section>
+
+  <style>
+    .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .group { display: flex; flex-direction: column; gap: 12px; }
+    #g-gear { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; align-items: start; }
+    #g-gear > h2, #g-gear > .hint, #g-gear > .presets { grid-column: 1 / -1; }
+    .ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; }
+    .ctl label { font-weight: 500; }
+    .ctl output { font: 400 13px/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+    .ctl input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 4px 0 0; min-height: 24px; }
+    .ctl small { grid-column: 1 / -1; color: var(--muted); font-size: 13px; }
+    .ctl input:disabled { opacity: .5; }
+    select { grid-column: 1 / -1; width: 100%; font: 400 16px var(--font-body); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px; margin-top: 4px; }
+  </style>
+  <section class="groups">
+    <div class="panel group" id="g-gear"><h2>Gearbox and driver</h2><p class="hint">Drive mode only. A simulated driver works the clutch and lever; the sound follows the physics, and no two shifts are quite the same.</p><div class="row presets" id="presetsG"></div></div>
+    <div class="panel group" id="g-engine"><h2>Engine</h2></div>
+    <div class="panel group" id="g-exhaust"><h2>Exhaust</h2></div>
+    <div class="panel group" id="g-blower"><h2>Blower</h2></div>
+    <div class="panel group" id="g-listen"><h2>Listening</h2></div>
+  </section>
+
+  <style>
+    .export { display: flex; flex-direction: column; gap: 10px; }
+    .export .row { align-items: center; justify-content: space-between; }
+    textarea { width: 100%; min-height: 84px; resize: vertical; font: 400 13px/1.4 var(--font-mono); background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 8px; }
+  </style>
+  <section class="panel export">
+    <div class="row"><h2>Current settings</h2><button id="copy" type="button">Copy settings</button></div>
+    <textarea id="json" readonly aria-label="Current settings as JSON"></textarea>
+    <p class="hint">Everything the model needs, so a tuned sound can move to an embedded board later. The blower presets are the ones fitted to your Mini and GT500 clips. The engine presets for both the LS and the EJ are first-principles starting points, not fits to recordings yet.</p>
+  </section>
+</main>
+
+<script id="dsp">
+/*DSP-START*/
+// Biquad (RBJ cookbook, transposed direct form II).
+class Bq {
+  constructor() { this.b0 = 1; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; }
+  set(t, f, q, db, sr) {
+    const A = Math.pow(10, (db || 0) / 40), w = 2 * Math.PI * Math.min(f, 0.45 * sr) / sr;
+    const cs = Math.cos(w), sn = Math.sin(w), al = sn / (2 * q), sq = 2 * Math.sqrt(A) * al;
+    let b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+    if (t === 'lp') { b0 = (1 - cs) / 2; b1 = 1 - cs; b2 = b0; a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al; }
+    else if (t === 'hp') { b0 = (1 + cs) / 2; b1 = -(1 + cs); b2 = b0; a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al; }
+    else if (t === 'bp') { b0 = al; b1 = 0; b2 = -al; a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al; }
+    else if (t === 'pk') { b0 = 1 + al * A; b1 = -2 * cs; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cs; a2 = 1 - al / A; }
+    else if (t === 'ls') {
+      b0 = A * ((A + 1) - (A - 1) * cs + sq); b1 = 2 * A * ((A - 1) - (A + 1) * cs); b2 = A * ((A + 1) - (A - 1) * cs - sq);
+      a0 = (A + 1) + (A - 1) * cs + sq; a1 = -2 * ((A - 1) + (A + 1) * cs); a2 = (A + 1) + (A - 1) * cs - sq;
+    }
+    else if (t === 'hs') {
+      b0 = A * ((A + 1) + (A - 1) * cs + sq); b1 = -2 * A * ((A - 1) + (A + 1) * cs); b2 = A * ((A + 1) + (A - 1) * cs - sq);
+      a0 = (A + 1) - (A - 1) * cs + sq; a1 = 2 * ((A - 1) - (A + 1) * cs); a2 = (A + 1) - (A - 1) * cs - sq;
+    }
+    this.b0 = b0 / a0; this.b1 = b1 / a0; this.b2 = b2 / a0; this.a1 = a1 / a0; this.a2 = a2 / a0;
+    return this;
+  }
+  run(x) { const y = this.b0 * x + this.z1; this.z1 = this.b1 * x - this.a1 * y + this.z2; this.z2 = this.b2 * x - this.a2 * y; return y; }
+}
+// Delay line with linear-interpolated fractional reads.
+class Dl {
+  constructor(n) { this.b = new Float64Array(n); this.n = n; this.w = 0; }
+  put(x) { this.b[this.w] = x; if (++this.w === this.n) this.w = 0; }
+  get(d) { let r = this.w - d; if (r < 0) r += this.n; const i = r | 0, f = r - i, j = i + 1 === this.n ? 0 : i + 1; return this.b[i] + (this.b[j] - this.b[i]) * f; }
+}
+
+class EngineDSP {
+  constructor(sr) {
+    this.sr = sr;
+    this.p = {
+      rpm: 950, load: 0, spd: 0,
+      // engine
+      idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25,
+      // exhaust
+      engine: 0, primary: 0.85, uel: 0.05, spread: 0, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, turbine: 0,
+      // listening
+      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
+      // blower (same model as the whine synth)
+      ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
+      noise: 0.3, flutter: 0.5, whine: 1, rise: 2,
+      // one-shot drivetrain sounds: bump the counter to fire
+      clunkN: 0, clunkAmp: 0, grindN: 0, grindAmp: 0, grindHz: 600,
+      // slow analog drift in the engine: 0 is a machine, 1 is a tired old carburettor engine
+      unsteady: 0.5
+    };
+    this.rpmS = 950; this.rpmNow = 950; this.load = 0; this.spd = 0; this.cyc = 0; this.seed = 0x5EED1234;
+    // Engine table: firing angle (fraction of the 720-degree cycle), exhaust side and extra runner length per cylinder.
+    this.engType = -1; this.nc = 8; this.turbo = 0; this.cHot = 600; this.sideAmp = [1, 1];
+    this.ang = new Float64Array(8); this.side = new Int8Array(8); this.dlen = new Float64Array(8); this.dpat = new Float64Array(8);
+    this.lastU = new Float64Array(8);
+    this.evT = new Float64Array(8).fill(9); this.evA = new Float64Array(8);
+    this.evW = new Float64Array(8).fill(0.005); this.evR = new Float64Array(8).fill(0.001);
+    this.pend = new Float64Array(8).fill(-1);
+    this.bias = new Float64Array(8); this.offs = new Float64Array(8);
+    for (let k = 0; k < 8; k++) { this.bias[k] = this.rnd(); this.offs[k] = 0.5 + 0.5 * this.rnd(); }
+    this.tb1 = [0, 0]; this.tb2 = [0, 0];
+    this.setEngine(0);
+    this.dev = 0; this.devI = 0; this.hunt = 0; this.huntTo = 0; this.huntClock = 0;
+    this.tLift = 10; this.prevLoad = 0; this.clickIn = 0;
+    this.pops = []; for (let i = 0; i < 8; i++) this.pops.push({ t: 9, a: 0, w: 0.001, b: 0 });
+    const mk = n => Array.from({ length: n }, () => new Bq());
+    this.dc = mk(2).map(f => f.set('hp', 12, 0.7, 0, sr));
+    this.tHp = [0, 0, 0, 0];                 // turbulence one-pole HP states (x1, y1 per bank)
+    this.tLp = [0, 0]; this.dsp1 = [0, 0]; this.dsp2 = [0, 0];
+    this.lpP = [0, 0]; this.lpM = [0, 0]; this.lpM2 = [0, 0]; this.hpM = [0, 0]; this.hx = 0;
+    this.dlP = [new Dl(4096), new Dl(4096)]; this.dlM = [new Dl(16384), new Dl(16384)]; this.dlC = [new Dl(2048), new Dl(2048)];
+    this.dlO = [new Dl(256), new Dl(256)]; this.gnd = [new Bq().set('ls', 110, 0.7, 7, sr), new Bq().set('ls', 110, 0.7, 7, sr)]; this.subHp = [new Bq().set('hp', 24, 0.7, 0, sr), new Bq().set('hp', 24, 0.7, 0, sr)]; this.dlQ = new Dl(512); this.dlN = new Dl(256);
+    this.mf = [mk(5), mk(5)]; this.mfType = -1; this.mfG = 1; this.mfC = 0; this.gM = 0.38;
+    this.rad = [0, 0, 0, 0]; this.nf1 = [0, 0]; this.nf2 = [0, 0]; this.nh = [0, 0, 0, 0]; this.nfo = [0, 0]; this.mlp = [0, 0]; this.mfFc = 200; this.mfLeak = 0.06;                 // tailpipe radiation one-pole HP states (x1, y1 per side)
+    this.cab = mk(3); this.leak = new Bq().set('lp', 2500, 0.7, 0, sr);
+    this.cab[0].set('lp', 400, 0.6, 0, sr); this.cab[1].set('pk', 46, 1.2, 6, sr); this.cabLp = 0; this.fw = 0; this.vibLp = 0; this.cab[2].set('pk', 95, 2, 3, sr);
+    this.inBp = new Bq().set('bp', 750, 0.9, 0, sr);
+    this.clk = [new Bq().set('bp', 4300, 9, 0, sr), new Bq().set('bp', 6800, 7, 0, sr)];
+    this.br = 0; this.cn = 0;
+    this.ckN = 0; this.ckA = 0; this.ckT = 9; this.grN = 0; this.grA = 0; this.grT = 9; this.grHz = 600;
+    this.ckF = 62; this.ckD = 0.045; this.grDur = 0.22;
+    // unsteadiness state: fuel-trim cycle, per-cylinder drift, slow rpm wander, gusts in the flow noise, pipe heat
+    this.trimPh = 0; this.trimF = 1.3; this.trimMul = 1; this.cdrift = new Float64Array(8);
+    this.wand0 = 0; this.wand1 = 0; this.wRpm = 0; this.gust = 0; this.gustMul = 1; this.heatS = 0;
+    this.ckHp = new Bq().set('hp', 1800, 0.7, 0, sr); this.grBp = new Bq().set('bp', 2300, 1.4, 0, sr);
+    // blower state
+    this.sh = 0; this.drift = 0; this.svL = 0; this.svB = 0; this.K = 24;
+    this.amps = new Float64Array(this.K + 1); this.ampT = new Float64Array(this.K + 1); this.gA1 = 0; this.gA2 = 0;
+  }
+  set(o) { for (const k in o) { const v = +o[k]; if (k in this.p && isFinite(v)) this.p[k] = v; } }
+  rnd() { let s = this.seed; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.seed = s; return (s >>> 0) / 2147483648 - 1; }
+  u01() { return 0.5 + 0.5 * this.rnd(); }
+  gauss() { return (this.rnd() + this.rnd() + this.rnd()) * 1.0; }
+
+  setEngine(t) {
+    if (t === 1) {
+      // Subaru EJ flat-four: fires 1-3-2-4, one every 180 degrees. 1 and 3 exhaust on the right, 2 and 4 on the left;
+      // with the stock unequal-length header the left runners cross over to the turbo side, so they are longer.
+      const order = [1, 3, 2, 4];
+      this.nc = 4; this.turbo = 1;
+      for (let k = 0; k < 4; k++) { const c = order[k]; this.ang[k] = k / 4; this.side[k] = c % 2 ? 0 : 1; this.dlen[k] = c > 2 ? 0.12 : 0; this.dpat[k] = c > 2 ? 0 : 1; }
+    } else {
+      // GM LS cross-plane V8: fires 1-8-7-2-6-5-4-3 every 90 degrees. Odd cylinders on the left bank, even on the right.
+      const order = [1, 8, 7, 2, 6, 5, 4, 3];
+      this.nc = 8; this.turbo = 0;
+      for (let k = 0; k < 8; k++) { const c = order[k]; this.ang[k] = k / 8; this.side[k] = c % 2 ? 0 : 1; this.dlen[k] = 0; this.dpat[k] = (3 - Math.floor((c - 1) / 2)) / 3; }   // front cylinders furthest from a rear outlet
+    }
+    for (let k = 0; k < 8; k++) { let u = this.cyc - this.ang[k]; u -= Math.floor(u); this.lastU[k] = u; this.evT[k] = 9; this.pend[k] = -1; }
+    this.engType = t;
+  }
+
+  setMuffler(t) {
+    const sr = this.sr, f = this.mf;
+    for (let b = 0; b < 2; b++) {
+      const m = f[b];
+      if (t === 0) {        // chambered (reflective): fat low-mids, a dip, rolled-off top
+        m[0].set('pk', 140, 1.2, 4, sr); m[1].set('pk', 430, 2, 3, sr); m[2].set('pk', 950, 2, -6, sr);
+        m[3].set('lp', 2400, 0.7, 0, sr); m[4].set('lp', 3200, 0.7, 0, sr);
+      } else if (t === 1) { // straight-through (absorptive): open, raspy, tamed top
+        m[0].set('pk', 120, 1, 1.5, sr); m[1].set('hs', 1500, 0.7, -5, sr); m[2].set('lp', 7000, 0.7, 0, sr);
+        m[3].set('thru', 0, 1, 0, sr); m[4].set('thru', 0, 1, 0, sr);
+      } else if (t === 2) { // factory-style turbo muffler: quiet and dull
+        m[0].set('pk', 110, 1.2, 2, sr); m[1].set('lp', 750, 0.7, 0, sr); m[2].set('lp', 1100, 0.7, 0, sr);
+        m[3].set('hs', 400, 0.7, -4, sr); m[4].set('thru', 0, 1, 0, sr);
+      } else {              // open pipes
+        for (let i = 0; i < 5; i++) m[i].set('thru', 0, 1, 0, sr);
+      }
+    }
+    this.mfG = [0.75, 0.9, 0.42, 1.15][t] || 1;
+    this.mfC = t === 0 ? -0.4 : 0;
+    this.gM = [0.38, 0.3, 0.25, 0.5][t] || 0.3;
+    this.mfFc = [190, 320, 120, 900][t] || 300;
+    this.mfLeak = [0.06, 0.11, 0.03, 0.3][t];
+    this.mfType = t;
+  }
+
+  // Manifold pressure (bar, absolute-ish). Closed throttle: a cammed idle pulls poor vacuum, and the
+  // overrun tapers smoothly from that rather than collapsing, so lift-off fades into idle without a hole.
+  spool(rpm) { return this.turbo ? Math.pow(Math.max(0, Math.min(1, (rpm - 2300) / 1700)), 1.5) : Math.min(1, Math.pow(rpm / 2800, 1.3)); }
+  mapAt(rpm, ld) {
+    const p = this.p;
+    const closed = (0.42 + 0.35 * p.cam) * (1 - 0.35 * Math.max(0, Math.min(1, (rpm - p.idle) / 2500)));
+    return closed + (1 - closed) * Math.pow(ld, 0.75) + p.boost * ld * ld * this.spool(rpm);
+  }
+  fire(k) {
+    const p = this.p, rpm = this.rpmNow, ld = this.load;
+    const idleF = Math.max(0, Math.min(1, 1 - (rpm - p.idle) / 1300)) * (1 - 0.85 * ld);
+    // Combustion strength for this cycle: big overlap at idle means large cycle-to-cycle spread and occasional weak burns.
+    // Closed-throttle overrun: low manifold pressure and lots of residual gas make burns uneven too (the decel burble).
+    const decF = Math.max(0, 1 - ld / 0.12) * Math.max(0, Math.min(1, (rpm - p.idle - 150) / 900));
+    let m = 1 + (p.cv + p.cam * (0.28 * idleF + 0.24 * decF)) * this.gauss();
+    const pw = p.cam * (0.09 * idleF + 0.06 * decF);
+    if (this.u01() < pw) m *= 0.2 + 0.4 * this.u01();
+    const midF = Math.max(0, Math.min(1, 1 - (rpm - 2000) / 2500));   // a big-overlap cam fills cylinders unevenly well above idle too
+    m *= 1 + this.bias[k] * (0.18 + 0.25 * p.spread + p.cam * (0.2 * idleF + 0.1 * midF)) + p.unsteady * this.cdrift[k];   // and they fill unevenly
+    if (m < 0.05) m = 0.05;
+    // Strong burns speed the crank up, weak ones drag it down; the idle governor pulls it back (see process).
+    this.dev += (m - (1 - 0.6 * pw)) * (8 + 45 * p.cam) * idleF;
+    // Exhaust pulse size follows cylinder pressure at valve opening, which tracks manifold pressure.
+    const map = this.mapAt(rpm, ld);
+    this.evA[k] = map * m * this.sideAmp[this.side[k]] * this.trimMul;
+    const run = p.primary + (this.side[k] ? p.uel : 0) + this.dlen[k] + p.spread * 0.55 * this.dpat[k];
+    const jm = p.jit * (1.5 + 4 * p.cam) * (0.3 + 0.7 * idleF), jd = jm * this.u01() * 2;   // 0..2·jm degrees of crank
+    this.evT[k] = -run / this.cHot - this.offs[k] * 0.0004 - jd / (6 * rpm);
+    const rev = 60 / rpm;
+    this.evW[k] = 0.17 * rev + 0.0006;
+    this.evR[k] = this.evW[k] * Math.max(0.08, 0.45 - 0.3 * Math.min(1, map / 1.6) - 0.2 * p.chop * idleF) * (1 + p.unsteady * 0.25 * this.rnd());   // spark timing never quite repeats
+    this.pend[k] = 0.72 * rev;
+    this.clickIn += p.mech * (0.5 + 0.5 * this.u01()) * 0.6;
+    // Overrun afterfire: unburnt fuel lighting off in the hot pipes after lift-off.
+    if (ld < 0.08 && rpm > 1800 && p.crackle > 0) {
+      const of = Math.min(1, (rpm - 1800) / 2500) * (1 - ld / 0.08);
+      const pr = p.crackle * 0.3 * of * (1 + 2 * Math.exp(-this.tLift / 0.7));
+      if (this.u01() < pr) {
+        for (const q of this.pops) {
+          if (q.t > 14 * q.w) {
+            q.t = -(0.002 + 0.02 * this.u01()); q.a = (0.4 + 1.4 * this.u01() * this.u01()) * (0.6 + 0.4 * Math.min(1, rpm / 5000));
+            q.w = 0.00025 + 0.0007 * this.u01(); q.b = this.side[k]; this.popCount = (this.popCount || 0) + 1; break;
+          }
+        }
+      }
+    }
+  }
+
+  // outL/outR: engine, exhaust and cabin noise. outW: blower whine (filtered by the page's intake resonances).
+  process(outL, outR, outW) {
+    const p = this.p, sr = this.sr, n = outL.length, TAU = 6.283185307179586, dt = 1 / sr;
+    if ((p.engine | 0) !== this.engType) this.setEngine(p.engine | 0);
+    if ((p.muffler | 0) !== this.mfType) this.setMuffler(p.muffler | 0);
+    const nc = this.nc;
+    if (p.clunkN !== this.ckN) { this.ckN = p.clunkN; this.ckA = p.clunkAmp; this.ckT = 0; this.ckF = 50 + 26 * this.u01(); this.ckD = 0.03 + 0.03 * this.u01(); }
+    if (p.grindN !== this.grN) { this.grN = p.grindN; this.grA = p.grindAmp; this.grHz = p.grindHz * (0.85 + 0.3 * this.u01()); this.grT = 0; this.grDur = 0.13 + 0.15 * this.u01(); }
+    const kR = 1 - Math.exp(-1 / (0.018 * sr)), kL = 1 - Math.exp(-1 / (0.02 * sr)), kS = 1 - Math.exp(-1 / (0.5 * sr));
+    const kDev = Math.exp(-1 / (0.22 * sr)), kH = 1 - Math.exp(-1 / (0.35 * sr));
+    // pipe ring: the exhaust is a stopped pipe. The valve end is closed for most of the cycle (reflects in phase), the
+    // tailpipe end is open (reflects inverted), so the system rings on odd modes only, c/4L, 3c/4L, 5c/4L..., like a
+    // stopped organ pipe. The open end reflects low notes almost completely, so they hum on between firings.
+    const fcL = 250 + 1550 * p.ringTone;
+    const aP = 1 - Math.exp(-TAU * 3500 / sr), aM = 1 - Math.exp(-TAU * fcL / sr), aH = 1 - Math.exp(-TAU * 250 / sr);
+    const aT = 1 / (1 + TAU * p.turbLo / sr), aRad = 1 / (1 + TAU * 1800 / sr), aMf = 1 - Math.exp(-TAU * this.mfFc / sr), aCab = 1 - Math.exp(-TAU * 100 / sr), aFw = 1 - Math.exp(-TAU * 900 / sr);
+    const kB = TAU * 150 / sr, kC = 1 - Math.exp(-TAU * 2500 / sr), aNf = 1 - Math.exp(-TAU * 190 / sr), aNh = 1 - Math.exp(-TAU * p.nearHp / sr);
+    // block-rate values
+    const ld0 = this.load, rpm0 = this.rpmS, rpmN = Math.min(1, rpm0 / 6500);
+    // turbine: smears and soaks up pulse energy; near full boost the wastegate lets some pulses bypass it
+    const tdmp = p.turbine, aTb = 1 - Math.exp(-TAU * (1200 - 900 * tdmp) / sr);
+    const wg = tdmp * 0.35 * Math.max(0, Math.min(1, (ld0 * ld0 * this.spool(rpm0) - 0.8) / 0.2));
+    // Pipes heat up over a few seconds of hard running and cool over many more, so the drone notes move with history.
+    const heatT = ld0 * rpmN, bt = n * dt;
+    this.heatS += (heatT - this.heatS) * (1 - Math.exp(-bt / (heatT > this.heatS ? 4 : 15)));
+    const heat = this.heatS;
+    const u = p.unsteady, bs = Math.sqrt(n / 128);
+    // each cylinder's strength wanders by a few percent over a second or so
+    for (let k = 0; k < 8; k++) this.cdrift[k] += this.rnd() * 0.01 * bs - this.cdrift[k] * 0.003 * (n / 128);
+    // closed-loop fuelling hunts rich and lean about once or twice a second at part throttle and idle
+    this.trimF += (0.7 + 1.5 * this.u01() - this.trimF) * 0.01 * (n / 128);
+    this.trimPh += TAU * this.trimF * bt;
+    this.trimMul = 1 + u * 0.06 * Math.max(0, Math.min(1, (0.75 - ld0) / 0.15)) * Math.sin(this.trimPh);
+    // revs never sit perfectly still off idle: road load and the driver's foot
+    this.wand0 += (this.rnd() - this.wand0) * (1 - Math.exp(-TAU * 0.4 * bt));
+    this.wand1 += (this.rnd() - this.wand1) * (1 - Math.exp(-TAU * 1.8 * bt));
+    const offIdle = Math.max(0, Math.min(1, (rpm0 - p.idle - 200) / 600));
+    this.wRpm = u * 0.01 * rpm0 * offIdle * (this.wand0 * 18 + this.wand1 * 6);
+    // gusts in the flow noise
+    this.gust += (this.rnd() - this.gust) * (1 - Math.exp(-TAU * 0.7 * bt));
+    this.gustMul = Math.max(0.4, 1 + u * 8 * this.gust);
+    this.cHot = 560 + 130 * heat;
+    const Dp0 = Math.min(4000, 2 * p.primary / this.cHot * sr), Dp1 = Math.min(4000, 2 * (p.primary + p.uel) / this.cHot * sr);
+    this.sideAmp[1] = 1 - 0.1 * Math.min(1, p.uel / 0.5);
+    const Dm = Math.min(16000, 2 * p.pipe / (470 + 70 * heat) * sr);
+    const Dc = 0.0011 * sr;
+    // Pulses leave the port sharp under boost and soft at light load; the pipes smear them further.
+    const mapB = this.mapAt(rpm0, ld0);
+    const sharp = Math.min(1, mapB / 1.6);
+    // Fast gas leaving the tailpipe carries some of the returning wave away, so the pipe ring weakens under heavy flow.
+    const mach = 0.28 * Math.min(1.2, rpm0 / 6000) * Math.min(1.2, mapB / 1.4);
+    const gLoop = Math.min(0.85, 0.15 + 0.7 * p.ring) * (1 - 1.5 * mach), gNorm = 1 - 0.5 * gLoop;
+    const vibA = 0.05 * (0.35 + mapB) * (0.5 + rpmN);   // mount vibration follows torque and grows a little with speed
+    // ...except at idle: with the throttle shut the exhaust side is near atmospheric, so a cammed engine's blowdown
+    // still leaves the valve choked and steep-fronted, and each firing cracks rather than thuds
+    const idleB = Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 1300)) * Math.max(0, 1 - ld0 / 0.3);
+    const aD = 1 - Math.exp(-TAU * (180 + 1500 * Math.pow(sharp, 1.5) + 300 * rpmN + 1100 * p.chop * idleB) / sr);
+    const aTl = 1 - Math.exp(-TAU * p.turbHi / sr);
+    const cross = p.cross | 0, asym = cross === 3 ? 1 : 1.17, rasp = p.rasp * 0.5, turb = p.turb * p.turbK * sharp * sharp, view = p.view | 0;
+    const inLv = p.intake * Math.pow(ld0, 1.5) * (0.15 + rpmN) * 0.9;
+    if (this.prevLoad > 0.3 && ld0 < 0.1) this.tLift = 0; else this.tLift += n * dt;
+    this.prevLoad = ld0;
+    // lazy idle hunting: glide toward a new random offset every ~0.6 s
+    this.huntClock -= n * dt;
+    if (this.huntClock <= 0) { this.huntTo = this.rnd(); this.huntClock = 0.4 + 0.5 * this.u01(); }
+    // blower block values (as in the whine synth)
+    const K = this.K, L = Math.max(2, Math.round(p.lobes)), T = Math.max(4, Math.round(p.gearTeeth));
+    const amps = this.amps, ampT = this.ampT, nyq = 0.45 * sr, fade = 0.04 * sr;
+    const shaft0 = rpm0 / 60 * p.ratio, fb = shaft0 * L, roll = Math.max(0.5, p.rolloff - 0.5 * ld0);
+    let amax = 1e-6;
+    for (let k = 1; k <= K; k++) {
+      let a = Math.pow(k, -roll);
+      if (k === 1) a *= p.fund; else if (k % 2) a *= p.asym;
+      if (a > amax) amax = a;
+      ampT[k] = a * Math.min(1, Math.max(0, (nyq - k * fb) / fade));
+    }
+    for (let k = 1; k <= K; k++) ampT[k] /= amax;
+    const gT1 = Math.min(1, Math.max(0, (nyq - T * shaft0) / fade)), gT2 = Math.min(1, Math.max(0, (nyq - 2 * T * shaft0) / fade));
+    const rn0 = Math.min(1.2, shaft0 * 60 / 16000);
+    const svF = 2 * Math.sin(Math.PI * (1200 + 2600 * rn0) / sr), svQ = 1.25, kA = 1 - Math.exp(-1 / (0.01 * sr)), kD = TAU * 4 / sr;
+    const exG = p.exhaust * (view ? 1.65 : 0.9), whG = view ? 0.35 : 1, inG = view ? p.inOut : 1, mcG = view ? 1 : 0.35;
+
+    for (let i = 0; i < n; i++) {
+      this.rpmS += (p.rpm - this.rpmS) * kR;
+      this.load += (p.load - this.load) * kL;
+      this.spd += (p.spd - this.spd) * kS;
+      const ld = this.load;
+      this.dev *= kDev; if (this.dev > 160) this.dev = 160; else if (this.dev < -160) this.dev = -160;
+      this.hunt += (this.huntTo - this.hunt) * kH;
+      const idleF = Math.max(0, Math.min(1, 1 - (this.rpmS - p.idle) / 1300)) * (1 - 0.85 * ld);
+      if (idleF > 0.3) this.devI -= (this.rpmNow - this.rpmS) * 4 * dt; else this.devI *= 0.9999;
+      if (this.devI > 80) this.devI = 80; else if (this.devI < -80) this.devI = -80;
+      const rpm = Math.max(300, this.rpmS + this.dev + this.devI * idleF + p.cam * idleF * 35 * this.hunt + this.wRpm);
+      this.rpmNow = rpm;
+      let cyc = this.cyc + rpm / 120 * dt; cyc -= Math.floor(cyc); this.cyc = cyc;
+      this.clickIn = 0;
+
+      // ---- exhaust pulse source, one pulse train per bank
+      let sL = 0, sR = 0;
+      for (let k = 0; k < nc; k++) {
+        let u = cyc - this.ang[k]; u -= Math.floor(u);
+        if (u < this.lastU[k]) this.fire(k);
+        this.lastU[k] = u;
+        const t = this.evT[k] + dt; this.evT[k] = t;
+        const r = this.evR[k], w = this.evW[k];
+        if (t >= 0 && t < r + 14 * w) {
+          let s;
+          if (t < r) s = 0.5 - 0.5 * Math.cos(Math.PI * t / r);
+          else { const x = t - r; s = 0.82 * Math.exp(-x / (0.42 * w)) + 0.18 * Math.exp(-x / (2.6 * w)); }
+          if (this.side[k]) sR += this.evA[k] * s; else sL += this.evA[k] * s;
+        }
+        if (this.pend[k] > 0) { this.pend[k] -= dt; if (this.pend[k] <= 0) this.clickIn += p.mech * (0.5 + 0.5 * this.u01()); }
+      }
+      // overrun pops, injected at the collectors
+      let pL = 0, pR = 0;
+      for (const q of this.pops) {
+        if (q.t > 14 * q.w) continue;
+        q.t += dt;
+        if (q.t < 0) continue;
+        const e = Math.exp(-q.t / q.w), v = q.a * (e * (0.45 + 0.9 * this.rnd()) + 0.35 * Math.exp(-q.t / (4 * q.w)));
+        if (q.b) pR += v; else pL += v;
+      }
+
+      const ys = [0, 0];
+      for (let b = 0; b < 2; b++) {
+        const raw = b ? sR : sL;
+        this.dsp1[b] += (raw - this.dsp1[b]) * aD; this.dsp2[b] += (this.dsp1[b] - this.dsp2[b]) * aD;
+        const src = this.dsp2[b];
+        // turbulent flow noise rides on each pulse, mostly under load
+        const nz = this.rnd() * raw * turb * this.gustMul;
+        const th = aT * (this.tHp[2 * b + 1] + nz - this.tHp[2 * b]); this.tHp[2 * b] = nz; this.tHp[2 * b + 1] = th;
+        this.tLp[b] += (th - this.tLp[b]) * aTl;
+        let x = this.dc[b].run(src + this.tLp[b]);
+        // long-tube primaries: open-ended at the collector, so the reflection comes back inverted
+        const d = this.dlP[b].get(b ? Dp1 : Dp0); this.lpP[b] += (d - this.lpP[b]) * aP;
+        const yp = x - 0.38 * this.lpP[b]; this.dlP[b].put(yp);
+        ys[b] = yp + (b ? pR : pL);
+      }
+      // crossover
+      let yL = ys[0], yR = ys[1];
+      this.hx += ((yR - yL) - this.hx) * aH;
+      if (cross === 1) { yL += 0.12 * this.hx; yR -= 0.12 * this.hx; }
+      else if (cross === 2) { const m = 0.22, a = yL, c = yR; yL = a + m * (c - a); yR = c + m * (a - c); }
+      else if (cross === 3) { yL = yR = (yL + yR) * 0.7; }
+      const outs = [0, 0], pipe = [0, 0];
+      for (let b = 0; b < 2; b++) {
+        let y = b ? yR : yL;
+        if (tdmp > 0) {
+          this.tb1[b] += (y - this.tb1[b]) * aTb; this.tb2[b] += (this.tb1[b] - this.tb2[b]) * aTb;
+          const yt = y * (1 - tdmp) + this.tb2[b] * tdmp * 0.5;
+          y = yt + wg * (0.7 * y - yt);
+        }
+        y += rasp * y * Math.abs(y);                     // wave steepening at high amplitude
+        const d = this.dlM[b].get(b ? Dm * asym : Dm); this.lpM[b] += (d - this.lpM[b]) * aM;
+        const ym = y - gLoop * this.lpM[b]; this.dlM[b].put(ym);
+        let z = ym * gNorm;
+        if (this.mfC) { const c = this.dlC[b].get(Dc); z = ym + this.mfC * c; this.dlC[b].put(z); }
+        const m = this.mf[b];
+        z = m[4].run(m[3].run(m[2].run(m[1].run(m[0].run(z))))) * this.mfG;
+        this.mlp[b] += (z - this.mlp[b]) * aMf;
+        z = this.mlp[b] + this.mfLeak * (z - this.mlp[b]);      // most of the top end is absorbed, a little leaks through
+        pipe[b] = z;
+        // tailpipe radiation: pressure follows the rate of change of flow below ~1.8 kHz
+        const rr = aRad * (this.rad[2 * b + 1] + z - this.rad[2 * b]); this.rad[2 * b] = z; this.rad[2 * b + 1] = rr;
+        outs[b] = b && cross !== 3 ? rr * 0.92 : rr;
+        // the pulsing jet itself: close to the tailpipe (and through the ground and body) the low end does not fall
+        // away the way far-field radiation does, which is where most of the felt burble lives
+        this.nf1[b] += (z - this.nf1[b]) * aNf; this.nf2[b] += (this.nf1[b] - this.nf2[b]) * aNf;
+        // (polarity chosen so it adds to the radiated sound where they cross over; the sub-bass under ~28 Hz is trimmed)
+        this.nh[2 * b] += (this.nf2[b] - this.nh[2 * b]) * aNh; const h1 = this.nf2[b] - this.nh[2 * b];
+        this.nh[2 * b + 1] += (h1 - this.nh[2 * b + 1]) * aNh; this.nfo[b] = -(h1 - this.nh[2 * b + 1]);
+      }
+
+      // ---- intake roar and valvetrain
+      const fm = 0.5 + 0.5 * Math.cos(TAU * nc * cyc);
+      const intake = inLv * (this.inBp.run(this.rnd()) * (0.25 + 0.9 * fm * fm) * 0.6 + 0.08 * Math.sin(TAU * nc * cyc + 0.7) + 0.03 * Math.sin(TAU * 2 * nc * cyc + 2.1));
+      const mech = this.clk[0].run(this.clickIn) * 0.5 + this.clk[1].run(this.clickIn) * 0.3;
+
+      // ---- driveline clunk (a thud with a metallic tick) and synchro grind (gritty, chopped at tooth rate)
+      let fx = 0, ck = 0;
+      if (this.ckT < 0.25) {
+        const t = this.ckT;
+        ck = this.ckA * (Math.exp(-t / this.ckD) * Math.sin(TAU * this.ckF * t) * 0.8 + 0.35 * Math.exp(-t / 0.005) * this.ckHp.run(this.rnd()));
+        this.ckT += dt;
+      }
+      if (this.grT < this.grDur) {
+        const t = this.grT, ph = (t * this.grHz) % 1;
+        fx += this.grA * Math.sin(Math.PI * t / this.grDur) * this.grBp.run(this.rnd()) * (0.3 + 1.4 * ph * ph) * (0.7 + 0.6 * this.u01()) * 2.5;
+        this.grT += dt;
+      }
+
+      // ---- road and wind noise, scaled by road speed
+      this.br += (this.rnd() - this.br) * kB;
+      this.cn += (this.br * 4.4 + this.rnd() * 0.026 - this.cn) * kC;
+      const road = this.cn * p.cabinNoise * this.spd * 0.9;
+
+      let oL, oR;
+      this.dlO[0].put(outs[0]); this.dlO[1].put(outs[1]); this.dlQ.put(pipe[1]);
+      if (view) {
+        // behind the car, a few metres back: two tailpipes, slightly apart
+        const dly = 0.0003 * sr;
+        const nk = p.near * p.nearK, n0 = outs[0] + nk * this.nfo[0], n1 = outs[1] + 0.45 * nk * this.nfo[1];
+        this.dlN.put(n1);
+        const far = this.dlN.get(dly * 2.5);
+        oL = this.subHp[0].run(this.gnd[0].run(n0 + 0.35 * far)) * exG;
+        oR = this.subHp[1].run(this.gnd[1].run(0.55 * n0 + 0.65 * far)) * exG;
+        const extra = intake * inG + mech * mcG * 0.6 + fx * 0.08 + ck * 0.15;
+        oL += extra; oR += extra;
+      } else {
+        // in the cabin: the body passes the low end, boom modes add weight, gaps leak a little top end
+        // two paths: pipe-shell and hanger vibration (follows pipe pressure) and airborne sound from the tailpipes
+        const c = (pipe[0] + 0.3 * this.dlQ.get(0.0012 * sr)) * p.shellK * p.shell + (outs[0] + 0.6 * this.dlO[1].get(0.0008 * sr)) * 2.4;
+        this.cabLp += (c - this.cabLp) * aCab;
+        const body = this.cab[2].run(this.cab[1].run(this.cab[0].run(this.cabLp))) + 0.05 * this.leak.run(c);
+        this.fw += (intake + mech * 0.4 - this.fw) * aFw;
+        // firing pulses shake the block; the mounts and body pass mostly the firing order and its first harmonics
+        const fc = TAU * nc * cyc, vib = p.vib * vibA * (Math.sin(fc) + 0.15 * Math.sin(2 * fc + 0.6) + 0.05 * Math.sin(3 * fc + 1.7));
+        this.vibLp += (vib - this.vibLp) * aCab * 1.8;
+        const v = body * exG * 2.2 + this.vibLp * exG + this.fw * inG * 1.3 + road + fx * 0.25 + ck * 0.55;
+        oL = v; oR = v;
+      }
+      outL[i] = oL; outR[i] = oR;
+
+      // ---- blower whine (ported unchanged from the whine synth, minus its engine bed)
+      this.gA1 += (gT1 - this.gA1) * kA; this.gA2 += (gT2 - this.gA2) * kA;
+      const c2 = TAU * cyc;
+      const fire = Math.sin(nc * c2) + 0.3 * Math.sin(0.5 * nc * c2 + 1) + 0.2 * Math.sin(c2 + 2) + 0.15 * Math.sin(3 * c2 + 0.5);
+      this.drift += (this.rnd() * 0.12 - this.drift) * kD;
+      const speedRipple = p.flutter * Math.min(0.03, 20 / rpm) * fire * (0.3 + 0.7 * ld);
+      const shaftHz = rpm / 60 * p.ratio * (1 + speedRipple + this.drift);
+      let sh = this.sh + shaftHz / sr; sh -= Math.floor(sh); this.sh = sh;
+      const s = TAU * sh;
+      const wob = 0.62 * Math.sin(s + 0.3) + 0.41 * Math.sin(2 * s + 1.9) + 0.27 * Math.sin(3 * s + 4.1) + 0.18 * Math.sin(4 * s + 2.6);
+      const jit = 0.5 * Math.sin(s + 1.1) + 0.35 * Math.sin(2 * s + 3.3) + 0.2 * Math.sin(3 * s + 5.2);
+      const ph = L * s + p.mismatch * 0.11 * jit;
+      let wv = 0;
+      for (let k = 1; k <= K; k++) {
+        const a = amps[k] + (ampT[k] - amps[k]) * kA; amps[k] = a;
+        if (a > 1e-5) wv += a * Math.sin(k * ph + k * k * 0.37);
+      }
+      wv *= (1 + p.mismatch * 0.3 * wob) * (1 + p.flutter * 0.22 * fire * ld) * (1 + p.mismatch * 250 * this.drift);
+      const rn = Math.min(1.2, shaftHz * 60 / 16000);
+      const wa = (0.04 + 0.96 * Math.pow(ld, 1.3)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise);
+      const gs = T * s;
+      const g = (this.gA1 * Math.sin(gs) + 0.4 * this.gA2 * Math.sin(2 * gs + 1)) * (1 + 0.45 * wob) * p.gear * (0.3 + 0.7 * ld) * (0.2 + 0.8 * rn);
+      this.svL += svF * this.svB;
+      const hp = this.rnd() - this.svL - svQ * this.svB;
+      this.svB += svF * hp;
+      const nzw = this.svB * (1 + 0.6 * Math.sin(2 * ph)) * p.noise * (0.35 + 0.65 * ld) * rn * Math.sqrt(rn);
+      outW[i] = (wv * wa * p.whine + g * 0.7 + nzw * 0.5) * 0.2 * whG;
+    }
+  }
+}
+/*DSP-END*/
+
+</script>
+<script id="car">
+/*CAR-START*/
+// ---- OBD-II through an ELM327-type adapter --------------------------------------
+// Bluetooth LE adapters expose a serial-like service. These are the common ones; the browser only lets the page
+// open services listed up front, so extra entries are harmless.
+const OBD_SERVICES = [0xfff0, 0xffe0, 0x18f0, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+
+class BleLink {
+  constructor() { this.onData = null; this.onClose = null; this.dev = null; this.tx = null; this.name = ''; }
+  async connect() {
+    if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, open the page in Bluefy or with the WebBLE extension; on a computer or Android, use Chrome.');
+    try { this.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: OBD_SERVICES }); }
+    catch (e) {
+      if (e && e.name === 'NotFoundError') throw new Error('No adapter chosen.');
+      if (e && (e.name === 'SecurityError' || e.name === 'NotAllowedError')) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site.');
+      throw e;
+    }
+    this.name = this.dev.name || 'adapter';
+    const gatt = await this.dev.gatt.connect();
+    const services = await gatt.getPrimaryServices();
+    for (const s of services) {
+      let chars = [];
+      try { chars = await s.getCharacteristics(); } catch (e) { continue; }
+      const rx = chars.find(c => c.properties.notify || c.properties.indicate);
+      const tx = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+      if (rx && tx) {
+        this.tx = tx;
+        const dec = new TextDecoder();
+        rx.addEventListener('characteristicvaluechanged', e => { if (this.onData) this.onData(dec.decode(e.target.value)); });
+        await rx.startNotifications();
+        this.dev.addEventListener('gattserverdisconnected', () => { if (this.onClose) this.onClose(); });
+        return;
+      }
+    }
+    throw new Error('Connected to ' + this.name + ', but it has no serial service I recognise. It may not be an ELM327-type adapter.');
+  }
+  async write(str) {
+    const bytes = new TextEncoder().encode(str), t = this.tx;
+    for (let i = 0; i < bytes.length; i += 20) {
+      const chunk = bytes.slice(i, i + 20);
+      if (t.properties.writeWithoutResponse && t.writeValueWithoutResponse) await t.writeValueWithoutResponse(chunk);
+      else if (t.writeValueWithResponse) await t.writeValueWithResponse(chunk);
+      else await t.writeValue(chunk);
+    }
+  }
+  close() { try { if (this.dev && this.dev.gatt.connected) this.dev.gatt.disconnect(); } catch (e) {} }
+}
+
+// A simulated CVT car (roughly an Outback) that answers like an adapter, with the same delays.
+class SimCar {
+  constructor() { this.v = 0; this.rpm = 700; this.pedal = 0; this.t = 0; }
+  step(pedalTarget, now) {
+    const dt = this.t ? Math.min(0.1, (now - this.t) / 1000) : 0; this.t = now;
+    this.pedal += (pedalTarget - this.pedal) * Math.min(1, dt * 6);
+    const p = this.pedal, vms = this.v / 3.6;
+    let a = p * 3.4 * Math.max(0.25, 1 - vms / 60) - 0.15 - 0.0004 * vms * vms;
+    if (p < 0.02) a -= 1.6;                                   // brakes when off the pedal
+    this.v = Math.max(0, Math.min(200, this.v + a * 3.6 * dt));
+    // CVT: engine speed follows the pedal and creeps up with road speed
+    const target = this.v < 2 && p < 0.03 ? 700 : Math.min(6000, 1150 + 8 * this.v + p * p * 4300);
+    this.rpm += (target - this.rpm) * Math.min(1, dt * 3);
+  }
+}
+class SimLink {
+  constructor(car, pedal) { this.car = car; this.pedal = pedal; this.onData = null; this.onClose = null; this.name = 'simulated CVT car'; }
+  async connect() {}
+  async write(str) {
+    const cmd = str.trim().toUpperCase().replace(/\s+/g, '');
+    const reply = this.answer(cmd);
+    setTimeout(() => { if (this.onData) this.onData(reply + '\r\r>'); }, 30 + Math.random() * 30);
+  }
+  answer(cmd) {
+    this.car.step(this.pedal(), performance.now());
+    if (cmd.startsWith('AT')) return cmd === 'ATZ' ? 'ELM327 v1.5' : 'OK';
+    const h2 = n => (Math.max(0, Math.min(255, Math.round(n))) | 0).toString(16).toUpperCase().padStart(2, '0');
+    const c = this.car;
+    switch (cmd.slice(0, 4)) {
+      case '0100': return '4100BE3FA813';
+      case '010C': { const r = Math.round(c.rpm * 4); return '410C' + h2(r >> 8) + h2(r & 255); }
+      case '010D': return '410D' + h2(c.v);
+      case '0149': return '4149' + h2((0.15 + 0.63 * c.pedal) * 255);
+      case '0111': return '4111' + h2((0.12 + 0.6 * c.pedal) * 255);
+      default: return 'NO DATA';
+    }
+  }
+  close() {}
+}
+
+// Pull the data bytes for one Mode 01 PID out of an adapter reply, or null.
+function obdBytes(txt, pid) {
+  for (const line of String(txt).split(/[\r\n]+/)) {
+    const s = line.replace(/\s+/g, '').toUpperCase(), i = s.indexOf('41' + pid);
+    if (i >= 0 && /^[0-9A-F]+$/.test(s.slice(i))) {
+      const b = [];
+      for (let j = i + 4; j + 2 <= s.length; j += 2) b.push(parseInt(s.substr(j, 2), 16));
+      if (b.length) return b;
+    }
+  }
+  return null;
+}
+
+class Elm {
+  constructor(link) { this.link = link; this.buf = ''; this.wait = null; this.suffix = '1'; this.pedalPid = '49'; link.onData = s => this.feed(s); }
+  feed(s) {
+    this.buf += s;
+    const i = this.buf.indexOf('>');
+    if (i >= 0 && this.wait) { const txt = this.buf.slice(0, i), w = this.wait; this.buf = this.buf.slice(i + 1); this.wait = null; clearTimeout(w.to); w.ok(txt); }
+  }
+  cmd(c, ms) {
+    return new Promise((ok, no) => {
+      this.buf = '';
+      this.wait = { ok, to: setTimeout(() => { this.wait = null; this.buf = ''; no(new Error('no reply to ' + c)); }, ms || 1500) };
+      this.link.write(c + '\r').catch(e => { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } no(e); });
+    });
+  }
+  async init(log) {
+    for (const [c, ms] of [['ATZ', 3000], ['ATE0'], ['ATL0'], ['ATS0'], ['ATH0'], ['ATAT1'], ['ATSP0']]) {
+      log('Setting up the adapter (' + c + ')');
+      try { await this.cmd(c, ms); } catch (e) { if (c === 'ATZ') throw new Error('The adapter is not answering.'); }
+    }
+    log('Finding the car’s protocol');
+    const r = await this.cmd('0100', 10000).catch(() => '');
+    if (!obdBytes(r, '00')) throw new Error('The adapter could not talk to the car. Is the ignition on?');
+    // Ending a request with "1" tells the adapter to stop after one reply, which is much faster. Old clones reject it.
+    const t = await this.cmd('010C1', 1500).catch(() => '');
+    if (!obdBytes(t, '0C')) this.suffix = '';
+    // Accelerator pedal position is what the driver asks for; throttle plate position is the fallback.
+    const p = await this.cmd('0149' + this.suffix, 1500).catch(() => '');
+    this.pedalPid = obdBytes(p, '49') ? '49' : '11';
+  }
+}
+
+// Polls rpm every other request, alternating speed and pedal in between.
+class Poller {
+  constructor(elm, onSample, onError) { this.elm = elm; this.onSample = onSample; this.onError = onError; this.running = false; this.fails = 0; }
+  async run() {
+    const seq = ['0C', this.elm.pedalPid, '0C', '0D'];
+    let k = 0;
+    this.running = true;
+    while (this.running) {
+      const pid = seq[k++ % seq.length];
+      try {
+        const txt = await this.elm.cmd('01' + pid + this.elm.suffix, 1000);
+        const b = obdBytes(txt, pid);
+        if (b) { this.fails = 0; this.onSample(pid, b, performance.now()); }
+      } catch (e) {
+        if (++this.fails > 8) { this.running = false; this.onError(e); }
+      }
+    }
+  }
+  stop() { this.running = false; }
+}
+/*CAR-END*/
+
+</script>
+<script id="gbx">
+/*GBX-START*/
+// ---- Drivetrain and virtual driver for Drive mode ------------------------------
+// Engine and car are two inertias joined by a friction clutch. Units: engine speed in rpm, torque in "rpm/s for a
+// unit flywheel", road speed in units where engine rpm in gear = v x ratio. The driver lifts, clutches, moves the
+// lever, blips or double-clutches according to the settings, and the sound follows whatever the physics does.
+// Nothing repeats exactly: each shift gets its own timing, each press of the pedal its own foot speed.
+const GBX_RATIOS = [[2.52, 1.88, 1.46, 1.0], [2.2, 1.64, 1.28, 1.0], [2.66, 1.78, 1.3, 1.0, 0.8, 0.63],
+  [4.7, 2.99, 2.15, 1.8, 1.52, 1.28, 1.0, 0.85, 0.69, 0.64]];
+class Gearbox {
+  constructor() {
+    this.cfg = { ratios: 0, shiftT: 0.45, clutchIn: 0.2, clutchOut: 0.35, fly: 1.7, lift: 0, rev: 0, acc: 0.5, wear: 0.6, syn: 0.55, lash: 0.75,
+      vary: 0.6, judder: 0.4 };
+    this.seed = ((typeof Date !== 'undefined' && !this.fixedSeed ? Date.now() : 0x2468ACE1) & 0x7fffffff) | 1; this.clunkN = 0; this.grindN = 0;
+    this.E = { idle: 950, lim: 6500, shift: 6300 };
+    this.reset(950);
+  }
+  set(o) { for (const k in o) if (k in this.cfg && isFinite(+o[k])) this.cfg[k] = +o[k]; if (this.gear > this.n()) this.gear = this.n(); }
+  rnd() { let s = this.seed; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.seed = s; return (s >>> 0) / 4294967296; }
+  gauss() { return (this.rnd() + this.rnd() + this.rnd() - 1.5) * 2; }   // roughly unit spread
+  n() { return (GBX_RATIOS[this.cfg.ratios | 0] || GBX_RATIOS[0]).length; }
+  G(k) { const r = GBX_RATIOS[this.cfg.ratios | 0] || GBX_RATIOS[0]; return r[k - 1] * 3.2 / r[0]; }
+  reset(idle) {
+    Object.assign(this, { rpm: idle, rpmOut: idle, v: 0, gear: 1, c: 0, locked: false, sh: null, th: 0, thEff: 0, load: 0, loadOut: 0, cut: 0,
+      waiting: true, launch: false, lastPedal: false, clunkAmp: 0, grindAmp: 0, grindHz: 600, maxSlip: 0, atLim: 0,
+      shufA: 0, shufPh: 0, shufF: 3, judPh: 0, judF: 11 });
+    this.plan();
+  }
+  // The driver's intentions until the next shift: where they'll change up, where they'll change down, how fast the foot moves.
+  plan() {
+    const v = this.cfg.vary, E = this.E;
+    this.nextShift = Math.max(E.shift - 700, Math.min(E.lim - 50, E.shift + v * (this.gauss() * 220 - 160)));
+    this.hang = 0;
+    if (this.rnd() < v * 0.12) { this.nextShift = E.lim + 10; this.hang = 0.08 + 0.3 * this.rnd(); }   // caught napping: sits on the limiter a moment
+    this.downAt = ((this.cfg.rev | 0) ? 2900 : 1900) + v * this.gauss() * 300;
+    this.press = 0.035 + v * (0.04 + 0.2 * this.rnd());
+  }
+  engT(rpm, th) { const tc = 0.72 + 0.28 * Math.sin(Math.PI * Math.min(1, rpm / 7200)); return th * 9000 * tc - (400 + 0.45 * rpm) * (1 - 0.6 * th); }
+  cap() { const b = this.c < 0.3 ? 0 : Math.min(1, (this.c - 0.3) / 0.45); return 9000 * (1.5 - 0.8 * this.cfg.wear) * Math.pow(b, 1.6); }
+  clunk(a) { if (a > 0.03) { this.clunkAmp = Math.min(1, a * (0.75 + 0.5 * this.rnd())); this.clunkN++; } }
+  shuffle(a) { this.shufA = Math.min(160, this.shufA + a); this.shufF = (2 + 0.9 * Math.max(0, this.gear - 1)) * (0.9 + 0.2 * this.rnd()); }
+  shift(type, to) {
+    const v = this.cfg.vary, k = () => Math.max(0.6, 1 + v * 0.4 * this.gauss());
+    this.sh = { type, from: this.gear, to, phase: 'in', t: 0, dc: (this.cfg.rev | 0) === 2, aim: 0, blipDone: false, checked: false,
+      kIn: k(), kMove: k(), kOut: k(),
+      fumble: this.rnd() < v * 0.07 ? 0.2 + 0.3 * this.rnd() : 0,          // missed the gate and had to find it
+      reapply: Math.max(0.3, Math.min(0.75, 0.45 + v * 0.12 * this.gauss())), // how far out the clutch is before the foot goes back down
+      blipEarly: v * 0.06 * this.gauss() };
+    this.maxSlip = 0; this.judF = 8 + 6 * this.rnd();
+  }
+  label() {
+    if (this.sh) return this.gear === 0 ? 'N' : this.sh.from + '→' + this.sh.to;
+    return this.waiting ? 'N' : String(this.gear);
+  }
+  step(dt, pedal, E) {
+    this.E = E;
+    const cf = this.cfg, n = this.n(), Kv = 20.5, Je = Math.max(0.5, cf.fly);
+    let sh = this.sh;
+    if (this.gear && !pedal && (!sh || sh.phase === 'out') && (this.rpm < E.idle * 0.8 || this.v * this.G(this.gear) < E.idle * 1.05)) { this.sh = sh = null; this.waiting = true; }   // braking hard: clutch in rather than lug it
+    this.atLim = this.rpm > E.lim - 60 ? this.atLim + dt : 0;
+    // ---- driver decisions
+    if (!sh) {
+      const wi = this.gear ? this.v * this.G(this.gear) : 0;
+      if (this.waiting) {
+        this.c = Math.max(0, this.c - dt / cf.clutchIn);
+        if (pedal && this.c <= 0) {   // pull away, or pick a gear to suit road speed if still rolling
+          let g = 1;
+          for (let k = n; k >= 1; k--) if (this.v * this.G(k) > E.idle * 1.4) { g = k; break; }
+          this.gear = g; this.waiting = false; this.launch = true; this.maxSlip = 0; this.judF = 8 + 6 * this.rnd();
+          this.launchT = cf.clutchOut * 2.2 * Math.max(0.6, 1 + cf.vary * 0.4 * this.gauss());
+          this.plan();
+        }
+      } else if (this.launch) {
+        this.c = Math.min(1, this.c + dt / this.launchT);
+        if (this.cap() > 0) this.maxSlip = Math.max(this.maxSlip, Math.abs(this.rpm - this.v * this.G(this.gear)));
+        if (this.c >= 1 && this.locked) this.launch = false;
+        if (!pedal && this.v * this.G(this.gear) < E.idle * 1.35) this.waiting = true, this.launch = false;
+      } else if (this.c >= 1) {
+        const up = this.nextShift > E.lim ? this.atLim > this.hang : this.rpm > this.nextShift;
+        if (pedal && this.gear < n && up) this.shift('up', this.gear + 1);
+        else if (!pedal && this.gear > 2 && wi < this.downAt && this.v * this.G(this.gear - 1) < E.shift * 0.85) this.shift('down', this.gear - 1);
+        else if (pedal && this.gear > 1 && wi < 2300) this.shift('down', this.gear - 1);
+        else if (!pedal && wi < E.idle * 1.35) this.waiting = true;     // rolling to a stop: clutch in before it lugs
+        else if (pedal !== this.lastPedal && this.locked) { this.clunk(cf.lash * 0.35); this.shuffle(cf.lash * 35); this.press = 0.035 + cf.vary * (0.04 + 0.2 * this.rnd()); }
+      }
+      sh = this.sh;
+    }
+    this.lastPedal = pedal;
+    // ---- what the driver's right foot is doing
+    let thD = pedal ? 1 : 0;
+    if (sh) {
+      sh.t += dt;
+      const ph = sh.phase;
+      if (sh.type === 'up') {
+        thD = ph === 'out' && this.c > sh.reapply ? (pedal ? 1 : 0) : (pedal ? cf.lift : 0);
+      } else {
+        thD = 0;
+        const blipping = (cf.rev | 0) >= 1 && (sh.dc ? ph === 'dcout' : ph === 'move' && sh.t >= Math.max(0, cf.shiftT * sh.kMove - 0.16 - sh.blipEarly));
+        if (blipping && !sh.blipDone) {
+          if (!sh.aim) sh.aim = 1 + (1 - cf.acc) * (this.rnd() - 0.5) * 0.5;          // this driver's aim, as a fraction of the right revs
+          const target = this.v * this.G(sh.to) * sh.aim * (sh.dc ? 1.08 : 1.03);      // a little high, as they fall before the clutch bites
+          if (this.rpm < target - (60 + 0.04 * this.rpm)) thD = 1; else sh.blipDone = true;
+        }
+        if (ph === 'out' && this.c > sh.reapply && pedal) thD = 1;
+      }
+      // ---- clutch and lever
+      if (ph === 'in') {
+        this.c = Math.max(0, this.c - dt / (cf.clutchIn * sh.kIn));
+        if (this.c <= 0) { this.gear = 0; sh.phase = sh.dc ? 'neutral' : 'move'; sh.t = 0; }
+      } else if (ph === 'neutral') {
+        if (sh.t >= cf.shiftT * sh.kMove * 0.45) { sh.phase = 'dcout'; sh.t = 0; }
+      } else if (ph === 'dcout') {
+        this.c = Math.min(1, this.c + dt / (cf.clutchOut * sh.kOut * 0.6));
+        const done = sh.type === 'up' ? sh.t > 0.15 : (sh.blipDone || sh.t > 0.6);
+        if (this.c >= 1 && done) { sh.phase = 'dcin'; sh.t = 0; }
+      } else if (ph === 'dcin') {
+        this.c = Math.max(0, this.c - dt / (cf.clutchIn * sh.kIn));
+        if (this.c <= 0) { sh.phase = 'select'; sh.t = 0; }
+      } else if (ph === 'move' || ph === 'select') {
+        const need = (ph === 'move' ? cf.shiftT * sh.kMove : cf.shiftT * sh.kMove * 0.55) + sh.fumble;
+        if (sh.t >= need) {
+          if (!sh.checked) {
+            // Synchros have to match the gearbox input speed to the new gear; rush worn ones and they grind.
+            sh.checked = true;
+            const mis = Math.abs(this.v * (this.G(sh.to) - this.G(sh.from)));
+            const p = cf.syn * cf.syn * Math.min(1, mis / 1800) * (sh.dc ? 0.15 : 1) * Math.min(2, 0.3 / Math.max(0.05, cf.shiftT * sh.kMove));
+            if (this.rnd() < p) {
+              this.grindAmp = (0.35 + 0.65 * Math.min(1, mis / 2500)) * (0.7 + 0.5 * this.rnd()); this.grindHz = 350 + 0.2 * mis; this.grindN++;
+              sh.t = need - 0.1 - 0.15 * this.rnd();   // the driver has to push harder before it goes in
+              return this.phys(dt, Je, Kv, E, pedal, thD);
+            }
+          }
+          this.gear = sh.to; sh.phase = 'out'; sh.t = 0;
+        }
+      } else if (ph === 'out') {
+        this.c = Math.min(1, this.c + dt / (cf.clutchOut * sh.kOut));
+        if (this.cap() > 0) this.maxSlip = Math.max(this.maxSlip, Math.abs(this.rpm - this.v * this.G(this.gear)));
+        if (this.c >= 1) { this.clunk(cf.lash * Math.max(0.3, Math.min(1, this.maxSlip / 1200))); this.sh = null; this.plan(); }
+      }
+    }
+    this.phys(dt, Je, Kv, E, pedal, thD);
+  }
+  phys(dt, Je, Kv, E, pedal, thD) {
+    const cf = this.cfg;
+    // The foot goes down at its own pace each time; it comes off quickly; blips are stabs.
+    const tau = thD > this.th ? (this.sh && this.sh.type === 'down' ? 0.02 : this.press) : 0.035;
+    this.th += (thD - this.th) * Math.min(1, dt / tau);
+    if (this.rpm > E.lim) this.cut = 0.05;                     // fuel-cut limiter
+    if (this.cut > 0) this.cut -= dt;
+    this.dRpm = (this.dRpm || 0) + ((this.rpm - (this.rpmPrev || this.rpm)) / dt - (this.dRpm || 0)) * Math.min(1, dt / 0.03); this.rpmPrev = this.rpm;
+    const gov = Math.max(0, Math.min(1, (E.idle + 50 - this.rpm - 0.12 * Math.min(0, this.dRpm)) / 150)) * 0.32;   // idle control, opening early when revs are falling fast
+    const th = this.cut > 0 ? 0 : Math.max(this.th, gov);
+    this.thEff = th;
+    this.load = this.cut > 0 ? 0 : this.th;      // what the sound hears: the driver's throttle, not the idle valve
+    const Te = this.engT(this.rpm, th);
+    const brake = pedal ? 0 : 550 + 0.15 * this.v;           // firm braking, about half a g
+    const Fd = this.v > 0 ? Kv * (25 + 2.35e-6 * this.v * this.v + brake) : 0;
+    const g = this.gear ? this.G(this.gear) : 0;
+    let cap = g ? this.cap() : 0;
+    // Judder: a glazed clutch grabs and lets go a dozen times a second while it slips.
+    const slipping = cap > 0 && !this.locked && cf.judder > 0;
+    if (slipping) { this.judPh += 6.283185 * this.judF * dt; cap *= Math.max(0.1, 1 + cf.judder * 0.8 * Math.sin(this.judPh)); }
+    if (g && cap > 0) {
+      const Jd = Kv / (g * g), TL = Fd / g, wi = this.v * g;
+      const a = (Te - TL) / (Je + Jd), Treq = Te - Je * a;
+      if (this.locked && Math.abs(Treq) <= cap) { this.rpm += a * dt; this.v = Math.max(0, this.rpm / g); }
+      else {
+        this.locked = false;
+        const slip = this.rpm - wi, Tc = cap * Math.sign(slip || (Te - TL));
+        const ne = this.rpm + (Te - Tc) / Je * dt, ni = wi + (Tc - TL) / Jd * dt;
+        if ((ne - ni) * slip <= 0 && Math.abs(Treq) <= cap) {   // speeds met: lock up, keeping momentum
+          const w = (Je * this.rpm + Jd * wi) / (Je + Jd) + a * dt;
+          this.rpm = w; this.v = Math.max(0, w / g); this.locked = true;
+          if (this.maxSlip > 150) this.shuffle(cf.lash * 80 * Math.min(1, this.maxSlip / 1500));   // a hard bite sets the driveline bucking
+        } else { this.rpm = ne; this.v = Math.max(0, ni / g); }
+      }
+    } else {
+      this.locked = false;
+      this.rpm += Te / Je * dt;
+      this.v = Math.max(0, this.v - Fd / Kv * dt);
+    }
+    if (this.rpm < 300) this.rpm = 300;
+    // Driveline shuffle: the half-shafts wind up and spring back a few times a second, dying away.
+    this.shufPh += 6.283185 * this.shufF * dt; this.shufA *= Math.exp(-dt / 0.45);
+    const s = this.locked ? Math.sin(this.shufPh) : 0;
+    const j = slipping && this.c < 1 ? cf.judder * Math.sin(this.judPh) : 0;   // and the shudder it puts through the car while slipping
+    this.rpmOut = this.rpm + this.shufA * s + 45 * j;
+    this.loadOut = Math.min(1, Math.max(0, this.load * (1 + 0.3 * s * Math.min(1, this.shufA / 50) + 0.25 * j)));
+  }
+}
+/*GBX-END*/
+
+</script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const cabinHz = x => 1500 * Math.pow(16000 / 1500, x);
+  const psi = v => (v * 14.5).toFixed(1) + ' psi';
+  const SPEC = [
+    { g: 'engine', id: 'rpm', label: 'Engine speed', min: 600, max: 7000, step: 10, def: 950, fmt: v => v + ' rpm' },
+    { g: 'engine', id: 'load', label: 'Load', min: 0, max: 1, step: 0.01, def: 0, fmt: v => Math.round(v * 100) + ' %', hint: 'Throttle and boost together. Zero is closed throttle, bypass open.' },
+    { g: 'engine', id: 'idle', label: 'Idle speed', min: 600, max: 1200, step: 10, def: 950, fmt: v => v + ' rpm' },
+    { g: 'engine', id: 'cam', label: 'Cam lumpiness', min: 0, max: 1, step: 0.01, def: 0.8, fmt: v => v.toFixed(2), hint: 'Overlap at idle: misfire-like weak burns, cycle-to-cycle spread, the crank hunting. Fades out above about 2,200 rpm and under load.' },
+    { g: 'engine', id: 'chop', label: 'Idle chop', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => v.toFixed(2), hint: 'How sharply each firing cracks at idle. With the throttle shut, a cammed engine’s exhaust pulses still leave the valve steep-fronted, so the idle is choppy rather than a soft thud.' },
+    { g: 'engine', id: 'jit', label: 'Firing jitter', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Uneven burns speed the crank up and slow it down, so firings land a few degrees early or late. At idle that smears the note into a wobbling burble instead of a steady buzz.' },
+    { g: 'engine', id: 'cv', label: 'Combustion spread', min: 0, max: 0.3, step: 0.01, def: 0.06, fmt: v => '±' + Math.round(v * 100) + ' %', hint: 'Baseline variation from one firing to the next, at every speed.' },
+    { g: 'engine', id: 'boost', label: 'Peak boost', min: 0, max: 1, step: 0.01, def: 0.6, fmt: psi, hint: 'Bigger, sharper exhaust pulses at full load.' },
+    { g: 'engine', id: 'unsteady', label: 'Engine unsteadiness', min: 0, max: 1, step: 0.05, def: 0.5, fmt: v => Math.round(v * 100) + ' %', hint: 'Slow analog drift: fuelling that breathes at part throttle, cylinders that wander, revs that never sit perfectly still. Pipe heat always lingers after a pull.' },
+    { g: 'engine', id: 'intake', label: 'Intake roar', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
+    { g: 'engine', id: 'mech', label: 'Valvetrain', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Valve-event ticks. Mostly heard outside at idle.' },
+    { g: 'exhaust', id: 'primary', label: 'Header runner length', min: 0.3, max: 1.2, step: 0.01, def: 0.85, fmt: v => v.toFixed(2) + ' m', hint: 'Right-side runners. LS long tubes are about 0.8 m; cast manifolds act much shorter.' },
+    { g: 'exhaust', id: 'uel', label: 'Left runner extra length', min: 0, max: 0.8, step: 0.01, def: 0.05, fmt: v => '+' + v.toFixed(2) + ' m', hint: 'Unequal-length headers. On the EJ the left cylinders’ runners cross over to the turbo side; zero is an equal-length header. On the LS it is only a small bank difference.' },
+    { g: 'exhaust', id: 'spread', label: 'Manifold runner spread', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'Cast log manifolds: the front cylinders’ pulses travel further to the outlet and the cylinders fill less evenly, so the beat gets lumpier and rougher. Zero for tuned headers.' },
+    { g: 'exhaust', id: 'ring', label: 'Pipe ring', min: 0, max: 1, step: 0.01, def: 0.65, fmt: v => v.toFixed(2), hint: 'The exhaust behaves like a stopped organ pipe: closed at the valves, open at the tailpipe, so it rings on odd notes only (the hollow sound). This is how strongly each pulse bounces back from the closed end. Heavy flow weakens it on its own.' },
+    { g: 'exhaust', id: 'ringTone', label: 'Ring brightness', min: 0, max: 1, step: 0.01, def: 0.75, fmt: v => v.toFixed(2), hint: 'How far up the pipe’s notes keep ringing. Low: just a deep hum. High: a hollow, reedy buzz on top.' },
+    { g: 'exhaust', id: 'cross', label: 'Crossover', def: 1, opts: [[0, 'None, true dual'], [1, 'H-pipe'], [2, 'X-pipe'], [3, 'Single pipe']], hint: 'How much the two sides mix. Less mixing keeps each side’s uneven pulses, the burble.' },
+    { g: 'exhaust', id: 'turbine', label: 'Turbine damping', min: 0, max: 1, step: 0.01, def: 0, fmt: v => v.toFixed(2), hint: 'How much a turbo smooths and soaks up the pulses before the downpipe. Zero means no turbo in the path.' },
+    { g: 'exhaust', id: 'pipe', label: 'Pipe length to tailpipe', min: 1.5, max: 4, step: 0.05, def: 2.4, fmt: v => v.toFixed(2) + ' m', hint: 'Sets the pipe’s note: about 500 ÷ (4 × length) Hz, so 2.4 m hums near 50 Hz. Also where it drones. With two pipes, the right one runs 17 % longer, as real routing does.' },
+    { g: 'exhaust', id: 'muffler', label: 'Mufflers', def: 0, opts: [[0, 'Chambered'], [1, 'Straight-through'], [2, 'Factory turbo-style'], [3, 'Open pipes']] },
+    { g: 'exhaust', id: 'rasp', label: 'Rasp', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2), hint: 'Steepening of strong pulses, which adds edge at full load.' },
+    { g: 'exhaust', id: 'turb', label: 'Flow noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
+    { g: 'exhaust', id: 'crackle', label: 'Overrun crackle', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Pops after lift-off above 1,800 rpm.' },
+    { g: 'blower', id: 'whine', label: 'Whine level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'lobes', label: 'Lobes per rotor', min: 2, max: 5, step: 1, def: 4, fmt: v => v },
+    { g: 'blower', id: 'ratio', label: 'Drive ratio', min: 1, max: 4, step: 0.01, def: 2.79, fmt: v => v.toFixed(2) + ' : 1' },
+    { g: 'blower', id: 'pitch', label: 'Whine pitch offset', min: -12, max: 12, step: 0.1, def: 0, fmt: v => (v > 0 ? '+' : '') + v.toFixed(1) + ' st', hint: 'Shifts the blower tones without touching the engine. Presets reset it.' },
+    { g: 'blower', id: 'fund', label: 'Base tone level', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'asym', label: 'Odd harmonics', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'bright', label: 'Brightness', min: 0, max: 1, step: 0.01, def: 0.58, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'mismatch', label: 'Lobe wobble', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'rise', label: 'Whine rise with engine speed', min: 0, max: 4, step: 0.05, def: 2, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'flutter', label: 'Firing flutter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'gearTeeth', label: 'Gear or cog teeth', min: 16, max: 48, step: 1, def: 29, fmt: v => v },
+    { g: 'blower', id: 'gear', label: 'Gear whine', min: 0, max: 1, step: 0.01, def: 0.05, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'noise', label: 'Air rush', min: 0, max: 1, step: 0.01, def: 0.3, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'size', label: 'Intake tract size', min: 0.6, max: 1.6, step: 0.01, def: 1, fmt: v => v.toFixed(2) + ' x' },
+    { g: 'blower', id: 'reso', label: 'Intake resonance', min: 0, max: 1.5, step: 0.01, def: 0.4, fmt: v => v.toFixed(2) },
+    { g: 'gear', id: 'gbRatios', label: 'Gearbox', def: 0, opts: [[0, '4-speed, wide ratios'], [1, '4-speed, close ratios'], [2, '6-speed'], [3, '10-speed automatic']] },
+    { g: 'gear', id: 'shiftT', label: 'Lever time', min: 0.02, max: 0.8, step: 0.01, def: 0.45, fmt: v => v.toFixed(2) + ' s', hint: 'Time through neutral. Long-throw old boxes and unhurried drivers are slow.' },
+    { g: 'gear', id: 'clutchIn', label: 'Clutch in', min: 0.03, max: 0.4, step: 0.01, def: 0.14, fmt: v => v.toFixed(2) + ' s' },
+    { g: 'gear', id: 'clutchOut', label: 'Clutch out', min: 0.05, max: 0.6, step: 0.01, def: 0.3, fmt: v => v.toFixed(2) + ' s', hint: 'Slow and smooth, or dumped. Whatever speed mismatch is left when it bites becomes a lurch and an rpm slur.' },
+    { g: 'gear', id: 'fly', label: 'Flywheel', min: 0.7, max: 2, step: 0.05, def: 0.95, fmt: v => v.toFixed(2) + ' \u00d7', hint: 'Heavy ones make the revs rise and fall slowly: less sag in a shift, lazier blips. About 1 matches recordings of ’60s V8s, which drop roughly 2,000 rpm a second with the clutch in.' },
+    { g: 'gear', id: 'lift', label: 'Lift during upshifts', min: 0, max: 1, step: 0.05, def: 0, fmt: v => v === 0 ? 'full lift' : v === 1 ? 'flat shift' : Math.round(v * 100) + ' % throttle', hint: 'Flat-shifting keeps the throttle pinned with the clutch in, so the engine hits the limiter.' },
+    { g: 'gear', id: 'revMatch', label: 'Downshifts', def: 0, opts: [[0, 'Just clutch and drop it in'], [1, 'Blip to match revs'], [2, 'Double-clutch']] },
+    { g: 'gear', id: 'acc', label: 'Driver accuracy', min: 0, max: 1, step: 0.05, def: 0.5, fmt: v => Math.round(v * 100) + ' %', hint: 'How close the blips land to the right revs.' },
+    { g: 'gear', id: 'wear', label: 'Clutch wear', min: 0, max: 1, step: 0.05, def: 0.6, fmt: v => Math.round(v * 100) + ' %', hint: 'A worn clutch holds less torque; near 100 % it slips at full throttle in the high gears.' },
+    { g: 'gear', id: 'syn', label: 'Synchro wear', min: 0, max: 1, step: 0.05, def: 0.55, fmt: v => Math.round(v * 100) + ' %', hint: 'Rushed shifts on worn synchros grind. Double-clutching mostly avoids it.' },
+    { g: 'gear', id: 'lash', label: 'Driveline slack', min: 0, max: 1, step: 0.05, def: 0.75, fmt: v => Math.round(v * 100) + ' %', hint: 'The clunk when slack is taken up, and the bucking shuffle in the revs after a hard bite.' },
+    { g: 'gear', id: 'consistency', label: 'Driver consistency', min: 0, max: 1, step: 0.05, def: 0.4, fmt: v => Math.round(v * 100) + ' %', hint: 'Low and no two shifts match: shift points, timing, how fast the foot goes down, the odd fumbled gate or a moment on the limiter.' },
+    { g: 'gear', id: 'judder', label: 'Clutch judder', min: 0, max: 1, step: 0.05, def: 0.45, fmt: v => Math.round(v * 100) + ' %', hint: 'A glazed or oily clutch shudders as it bites, shaking the revs.' },
+    { g: 'car', id: 'carMap', label: 'Engine speed comes from', def: 1, opts: [[0, 'The real engine'], [1, 'Virtual gears and road speed'], [2, 'The pedal, CVT-style']], hint: 'Virtual gears is how an EV would do it. CVT-style holds the revs where the pedal puts them while speed rises.' },
+    { g: 'car', id: 'lookahead', label: 'Lag compensation', min: 0, max: 250, step: 10, def: 80, fmt: v => v + ' ms', hint: 'Predicts rpm and speed ahead from their trend, to cover the adapter\u2019s polling delay.' },
+    { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: set it for part-throttle driving. Holding the big pedal button floors it; at zero, letting go brakes.' },
+    { g: 'listen', id: 'volume', label: 'Volume', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => Math.round(v * 100) + ' %' },
+    { g: 'listen', id: 'exhaust', label: 'Exhaust level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Balance against the whine.' },
+    { g: 'listen', id: 'near', label: 'Tailpipe low end', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Behind the car only: the low thump of the exhaust jet close to the tailpipes and through the ground, where most of the burble lives. Turn it down if your sub struggles.' },
+    { g: 'listen', id: 'shell', label: 'Pipe and floor rumble', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: low end that arrives through the hangers and floor rather than through the air.' },
+    { g: 'listen', id: 'vib', label: 'Engine vibration', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: the firing beat that comes through the engine mounts and body, strongest under load.' },
+    { g: 'listen', id: 'cabinNoise', label: 'Road and wind noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only, scaled by road speed in Drive.' },
+    { g: 'listen', id: 'cabin', label: 'Whine cabin filter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => (cabinHz(v) / 1000).toFixed(1) + ' kHz' }
+  ];
+  const ENGINES = [{ blower: 'GT500 TVS, matched', lim: 6500, shift: 6300, nc: 8, presets: {
+    'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5 },
+    'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5 },
+    'X-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 2, pipe: 2.4, muffler: 0, rasp: 0.4, turb: 0.5, crackle: 0.25, shell: 0.5 },
+    'True dual': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 0, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.6 },
+    'Mild cam, factory exhaust': { idle: 680, cam: 0.12, cv: 0.04, boost: 0.6, intake: 0.4, mech: 0.12, primary: 0.45, cross: 1, pipe: 3, muffler: 2, rasp: 0.15, turb: 0.3, crackle: 0.03, shell: 0.4 },
+    '’60s V8, cast manifolds': { idle: 700, cam: 0.45, cv: 0.07, boost: 0.6, intake: 0.55, mech: 0.3, primary: 0.35, spread: 0.6, cross: 0, pipe: 2.6, muffler: 0, rasp: 0.3, turb: 0.45, crackle: 0.2, shell: 0.6 }
+  } }, { blower: 'No blower', lim: 6900, shift: 6700, nc: 4, presets: {
+    'STI, UEL, cat-back': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.5, cross: 3, pipe: 2.8, muffler: 1, rasp: 0.3, turb: 0.4, crackle: 0.15, turbine: 0.6, shell: 0.5 },
+    'STI, UEL, stock exhaust': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.5, cross: 3, pipe: 2.8, muffler: 2, rasp: 0.2, turb: 0.3, crackle: 0.05, turbine: 0.6, shell: 0.35 },
+    'Equal-length header': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.75, uel: 0, cross: 3, pipe: 2.8, muffler: 1, rasp: 0.3, turb: 0.4, crackle: 0.15, turbine: 0.6, shell: 0.5 },
+    'UEL, turbine bypassed': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.5, cross: 3, pipe: 2.8, muffler: 1, rasp: 0.3, turb: 0.4, crackle: 0.15, turbine: 0, shell: 0.5 },
+    'STI, UEL, straight pipe': { idle: 800, cam: 0.1, cv: 0.05, boost: 1, intake: 0.4, mech: 0.2, primary: 0.5, uel: 0.65, cross: 3, pipe: 2.8, muffler: 1, rasp: 0.5, turb: 0.6, crackle: 0.35, turbine: 0.4, shell: 0.55 }
+  } }];
+  for (const k in ENGINES[0].presets) ENGINES[0].presets[k] = Object.assign({ uel: 0.05, turbine: 0 }, ENGINES[0].presets[k]);
+  for (const e of ENGINES) for (const k in e.presets) if (!('spread' in e.presets[k])) e.presets[k].spread = 0;
+  const BLOWER = {
+    'GT500 TVS, matched': { whine: 1, lobes: 4, ratio: 2.79, fund: 1, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.5, size: 1, reso: 0.4, cabin: 0.5 },
+    'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
+    'No blower': { whine: 0, gear: 0, noise: 0 }
+  };
+  const S = {};
+  const effRatio = () => S.ratio * Math.pow(2, (S.pitch || 0) / 12);
+  const STORE = 'ls-exhaust-synth-v1';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { saved = {}; }
+  S.view = saved.view === 1 ? 1 : 0;
+  S.engine = saved.engine === 1 ? 1 : 0;
+
+  for (const c of SPEC) {
+    const v = (c.id in saved && c.id !== 'rpm' && c.id !== 'load' && isFinite(+saved[c.id])) ? +saved[c.id] : c.def;
+    const el = document.createElement('div');
+    el.className = 'ctl';
+    if (c.opts) {
+      S[c.id] = c.opts.some(o => o[0] === v) ? v : c.def;
+      el.innerHTML = '<label for="c-' + c.id + '">' + c.label + '</label><span></span><select id="c-' + c.id + '">' +
+        c.opts.map(o => '<option value="' + o[0] + '">' + o[1] + '</option>').join('') + '</select>' + (c.hint ? '<small>' + c.hint + '</small>' : '');
+    } else {
+      S[c.id] = Math.min(c.max, Math.max(c.min, v));
+      el.innerHTML = '<label for="c-' + c.id + '">' + c.label + '</label><output id="o-' + c.id + '" for="c-' + c.id + '"></output>' +
+        '<input type="range" id="c-' + c.id + '" min="' + c.min + '" max="' + c.max + '" step="' + c.step + '">' + (c.hint ? '<small>' + c.hint + '</small>' : '');
+    }
+    $('g-' + c.g).appendChild(el);
+    const input = el.querySelector('input, select');
+    input.value = S[c.id];
+    input.addEventListener(c.opts ? 'change' : 'input', () => { S[c.id] = +input.value; show(c); apply(); });
+    c.input = input;
+    show(c);
+  }
+  function show(c) { if (c.fmt) $('o-' + c.id).textContent = c.fmt(S[c.id]); }
+  function setVal(id, v) { const c = SPEC.find(x => x.id === id); if (!c) return; S[id] = v; c.input.value = v; show(c); }
+  function loadPreset(pr) { setVal('pitch', 0); for (const k in pr) setVal(k, pr[k]); }
+  function addPresets(box, set) {
+    for (const name in set) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = name;
+      b.addEventListener('click', () => { loadPreset(set[name]); apply(); });
+      $(box).appendChild(b);
+    }
+  }
+  function buildEnginePresets() {
+    $('presetsE').innerHTML = '<span>' + (S.engine ? 'Subaru EJ' : 'V8') + ' presets</span>';
+    addPresets('presetsE', ENGINES[S.engine].presets);
+  }
+  buildEnginePresets();
+  addPresets('presetsB', BLOWER);
+
+  // ---- Audio graph ---------------------------------------------------------
+  let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
+  const peaks = [];
+  const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'near', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise'];
+  function dspParams() {
+    const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
+    for (const k of DSP_KEYS) o[k] = S[k];
+    return o;
+  }
+  function apply() {
+    if (ctx) {
+      send(dspParams());
+      const t = ctx.currentTime;
+      peaks.forEach((f, i) => { f.frequency.setTargetAtTime(FORMANTS[i][0] / S.size, t, 0.03); f.gain.setTargetAtTime(FORMANTS[i][2] * S.reso, t, 0.03); });
+      lp.frequency.setTargetAtTime(S.view ? 5000 : cabinHz(S.cabin), t, 0.03);
+      master.gain.setTargetAtTime(S.volume * S.volume * 3, t, 0.03);
+    }
+    if (typeof gbx !== 'undefined') gbx.set(gbxCfg());
+    const o = Object.assign({}, S); delete o.rpm; delete o.load;
+    $('json').value = JSON.stringify(o);
+    try { localStorage.setItem(STORE, JSON.stringify(o)); } catch (e) {}
+  }
+
+  // iOS mutes Web Audio in silent mode. Asking for the "playback" session fixes that on a top-level page; inside a
+  // cross-origin frame iOS ignores the request, so a silent media track also plays to move audio onto the media channel.
+  const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let unlock = null, path = '';
+  function mediaOn() {
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+    try {
+      if (!unlock) {
+        unlock = document.createElement('audio');
+        unlock.src = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//tAwAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAoAAARCgAQEBYWHR0dIyMpKSkvLzU1NTs7QUFBSEhOTk5UVFpaWmBgZmZmbGxycnJ5eX9/f4WFi4uLkZGXl5ednaOjo6qqsLCwtra8vLzCwsjIyM7O1dXV29vh4eHn5+3t7fPz+fn5//8AAAAATGF2YzYwLjMxAAAAAAAAAAAAAAAAJAV8AAAAAAAAEQrbF4fMAAAAAAD/+xDEAAPAAAGkAAAAIAAANIAAAARMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsQpg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMRTg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxH0DwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxKcDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE0IPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
+        unlock.loop = true; unlock.setAttribute('playsinline', ''); unlock.setAttribute('x-webkit-airplay', 'deny');
+        unlock.disableRemotePlayback = true; unlock.preload = 'auto';
+      }
+      const pr = unlock.play(); if (pr && pr.catch) pr.catch(() => {});
+    } catch (e) {}
+  }
+  function mediaOff() { try { if (unlock) unlock.pause(); } catch (e) {} }
+  function showStatus() {
+    const el = $('audioStatus');
+    if (!ctx) { el.textContent = 'Audio is off.'; return; }
+    let t = 'Audio ' + (ctx.state === 'running' ? 'running' : ctx.state) + ', ' + path + ', ' + Math.round(ctx.sampleRate / 100) / 10 + ' kHz.';
+    if (IOS) t += ' On iPhone, if you hear nothing, turn off silent mode and turn the volume up.';
+    el.textContent = t;
+  }
+  function withTimeout(pr, ms) { return Promise.race([pr, new Promise((ok, no) => setTimeout(() => no(new Error('timeout')), ms))]); }
+  async function startAudio() {
+    mediaOn();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC();
+    ctx.resume();
+    ctx.onstatechange = showStatus;
+    const merger = ctx.createChannelMerger(2);
+    // blower whine goes through the intake resonances and the cabin filter, then into both channels
+    const pre = ctx.createGain(); pre.gain.value = 0.7;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 160; hp.Q.value = 0.7;
+    pre.connect(hp);
+    let last = hp;
+    for (const [f, q] of FORMANTS) {
+      const b = ctx.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = q; b.gain.value = 0;
+      last.connect(b); last = b; peaks.push(b);
+    }
+    lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.6;
+    last.connect(lp); lp.connect(merger, 0, 0); lp.connect(merger, 0, 1);
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.08;
+    analyser = ctx.createAnalyser(); analyser.fftSize = 8192; analyser.smoothingTimeConstant = 0.3; analyser.minDecibels = -100; analyser.maxDecibels = -20;
+    master = ctx.createGain(); master.gain.value = 0;
+    synthGain = ctx.createGain(); refGain = ctx.createGain(); refGain.gain.value = 0.9;
+    merger.connect(lim); lim.connect(synthGain); synthGain.connect(analyser); refGain.connect(analyser);
+    analyser.connect(master); master.connect(ctx.destination);
+    const split = ctx.createChannelSplitter(3);
+    split.connect(merger, 0, 0); split.connect(merger, 1, 1); split.connect(pre, 2);
+    let node;
+    try {
+      const src = $('dsp').textContent +
+        ';class EngineProc extends AudioWorkletProcessor{constructor(){super();this.d=new EngineDSP(sampleRate);' +
+        'this.port.onmessage=e=>this.d.set(e.data);}process(i,o){const c=o[0];this.d.process(c[0],c[1],c[2]);return true;}}' +
+        'registerProcessor("ls-engine",EngineProc);';
+      const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+      await withTimeout(ctx.audioWorklet.addModule(url), 4000);
+      node = new AudioWorkletNode(ctx, 'ls-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [3] });
+      send = o => node.port.postMessage(o);
+      path = 'audio worklet';
+    } catch (err) {
+      // Fallback for frames that refuse blob worklets: the same engine on the main thread.
+      const dsp = new EngineDSP(ctx.sampleRate);
+      node = ctx.createScriptProcessor(1024, 1, 3);
+      node.onaudioprocess = e => { const b = e.outputBuffer; dsp.process(b.getChannelData(0), b.getChannelData(1), b.getChannelData(2)); };
+      send = o => dsp.set(o);
+      path = 'main-thread fallback';
+    }
+    node.connect(split);
+    apply();
+    $('scopeMsg').hidden = true;
+    showStatus();
+  }
+  $('power').addEventListener('click', async () => {
+    try {
+      if (!ctx) { await startAudio(); running = true; }
+      else if (running) { mediaOff(); await ctx.suspend(); running = false; }
+      else { mediaOn(); await ctx.resume(); running = true; }
+      $('power').textContent = running ? 'Stop audio' : 'Start audio';
+      showStatus();
+    } catch (err) {
+      $('scopeMsg').hidden = false;
+      $('scopeMsg').textContent = 'This browser refused to start audio. Open the page in its own tab and try again.';
+      $('audioStatus').textContent = 'Audio failed to start: ' + (err && err.message ? err.message : 'unknown error') + '.';
+    }
+  });
+  // iOS can interrupt the audio (calls, backgrounding); pick it back up on return or on the next touch.
+  const revive = () => { if (ctx && running && ctx.state !== 'running') { mediaOn(); ctx.resume().catch(() => {}); } };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) revive(); });
+  document.addEventListener('pointerdown', revive, true);
+
+  // ---- Reference clip ------------------------------------------------------
+  function stopRef() {
+    if (refSrc) { try { refSrc.onended = null; refSrc.stop(); } catch (e) {} refSrc = null; }
+    if (synthGain) synthGain.gain.setTargetAtTime(1, ctx.currentTime, 0.02);
+    $('refPlay').textContent = 'Play clip';
+  }
+  $('refFile').addEventListener('change', async e => {
+    const file = e.target.files && e.target.files[0]; if (!file) return;
+    $('refHint').textContent = 'Decoding ' + file.name + '.';
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const dec = ctx || new AC();
+      const data = await file.arrayBuffer();
+      refBuf = await new Promise((ok, no) => { const pr = dec.decodeAudioData(data, ok, no); if (pr && pr.catch) pr.catch(no); });
+      if (dec !== ctx && dec.close) dec.close();
+      $('refPlay').disabled = false;
+      $('refHint').textContent = file.name + ' loaded, ' + refBuf.duration.toFixed(1) + ' s. Press Play clip to compare.';
+    } catch (err) { $('refHint').textContent = 'This browser could not decode that file. Try an mp4, m4a, mp3 or wav.'; }
+  });
+  $('refPlay').addEventListener('click', async () => {
+    if (refSrc) { stopRef(); return; }
+    if (!refBuf) return;
+    try {
+      if (!ctx) await startAudio();
+      if (!running) { mediaOn(); await ctx.resume(); running = true; }
+      $('power').textContent = 'Stop audio';
+      showStatus();
+      refSrc = ctx.createBufferSource(); refSrc.buffer = refBuf; refSrc.connect(refGain); refSrc.onended = stopRef;
+      synthGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+      refSrc.start();
+      $('refPlay').textContent = 'Stop clip';
+    } catch (err) { $('refHint').textContent = 'Could not start playback. Press Start audio first, then try again.'; }
+  });
+
+  // ---- Car link ---------------------------------------------------------------
+  const car = { link: null, elm: null, poller: null, sim: null, live: false, rpm: 0, rpmT: 0, rpmV: 0, kmh: 0, kmhT: 0, kmhV: 0,
+    ped: 0, pmin: 18, pmax: 0, n: 0, nT: 0, rate: 0, vgear: 1, vshift: 0, vhold: 0, vrpm: 950, lock: null };
+  const carStatus = t => { $('carStatus').textContent = t; };
+  function carSample(pid, b, t) {
+    car.n++;
+    if (pid === '0C' && b.length >= 2) {
+      const r = (b[0] * 256 + b[1]) / 4, dt = (t - car.rpmT) / 1000;
+      if (car.rpmT && dt > 0.01 && dt < 0.6) car.rpmV = 0.5 * car.rpmV + 0.5 * Math.max(-8000, Math.min(8000, (r - car.rpm) / dt));
+      car.rpm = r; car.rpmT = t;
+    } else if (pid === '0D') {
+      const v = b[0], dt = (t - car.kmhT) / 1000;
+      if (car.kmhT && dt > 0.02 && dt < 1.2) car.kmhV = 0.5 * car.kmhV + 0.5 * Math.max(-40, Math.min(40, (v - car.kmh) / dt));
+      car.kmh = v; car.kmhT = t;
+    } else {
+      // Pedal sensors rarely read 0-100 %; learn the resting and full-pedal readings as we go.
+      const v = b[0] * 100 / 255;
+      car.pmin = Math.min(car.pmin, v); car.pmax = Math.max(car.pmax, v, car.pmin + 40);
+      car.ped = Math.max(0, Math.min(1, (v - car.pmin) / (car.pmax - car.pmin)));
+    }
+  }
+  function carStop() {
+    if (car.poller) car.poller.stop();
+    if (car.link) car.link.close();
+    Object.assign(car, { link: null, elm: null, poller: null, live: false, rpmT: 0, kmhT: 0, rpmV: 0, kmhV: 0, pmin: 18, pmax: 0, ped: 0 });
+    try { if (car.lock) car.lock.release(); } catch (e) {} car.lock = null;
+    $('carConnect').textContent = 'Connect adapter'; $('carSim').textContent = 'Simulated car';
+  }
+  async function carStart(simulated) {
+    carStop();
+    const link = simulated ? new SimLink(car.sim = new SimCar(), () => (pedal ? 1 : S.simPedal / 100)) : new BleLink();
+    car.link = link;
+    try {
+      carStatus(simulated ? 'Starting the simulated car.' : 'Choose your adapter in the Bluetooth list.');
+      await link.connect();
+      link.onClose = () => { carStop(); carStatus('The adapter disconnected.'); };
+      const elm = new Elm(link); car.elm = elm;
+      await elm.init(carStatus);
+      car.poller = new Poller(elm, carSample, e => { carStop(); carStatus('Lost contact with the adapter: ' + e.message); });
+      car.poller.run();
+      car.live = true; car.n = 0; car.nT = performance.now();
+      car.vgear = 1; car.vshift = 0; car.vhold = 0; car.vrpm = S.idle;
+      carStatus('Connected to ' + link.name + '. Pedal from ' + (elm.pedalPid === '49' ? 'the accelerator pedal sensor' : 'throttle position, as the car does not report the pedal') + '.');
+      $(simulated ? 'carSim' : 'carConnect').textContent = 'Disconnect';
+      try { if (navigator.wakeLock) car.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    } catch (e) {
+      carStop();
+      carStatus(e && e.message ? e.message : 'Could not connect.');
+    }
+  }
+  $('carConnect').addEventListener('click', () => { if (car.live && !car.sim) carStop(); else { car.sim = null; carStart(false); } });
+  $('carSim').addEventListener('click', () => { if (car.live && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
+  // Engine speed and load for the synth, from the car's numbers.
+  const VG = [45, 75, 105, 140, 175, 215];          // virtual gears: road speed (km/h) at the limiter in each gear
+  function carTargets(dt) {
+    const now = performance.now(), la = S.lookahead / 1000, E = ENGINES[S.engine], idle = S.idle;
+    const ageR = Math.min(0.3, Math.max(0, (now - car.rpmT) / 1000) + la), ageV = Math.min(0.5, Math.max(0, (now - car.kmhT) / 1000) + la);
+    const real = Math.max(0, car.rpm + car.rpmV * ageR), kmh = Math.max(0, car.kmh + car.kmhV * ageV), ped = car.ped, spd = Math.min(1, kmh / 160);
+    if (S.carMap === 0) return { rpm: Math.max(500, real), load: ped, spd, gear: 'real' };
+    if (S.carMap === 2) {
+      const tgt = Math.min(E.shift, Math.max(idle, 1300 + 7 * kmh + Math.pow(ped, 1.3) * (E.shift - 1500)));
+      car.vrpm += (tgt - car.vrpm) * Math.min(1, dt * 2.5);
+      return { rpm: car.vrpm, load: ped, spd, gear: 'CVT' };
+    }
+    // Virtual gears: light pedal shifts early, full pedal holds to the shift point, slowing or kicking down drops a gear.
+    const per = g => E.lim / VG[g - 1];
+    const up = 2100 + ped * (E.shift - 2100), down = 1250 + ped * 1900;
+    let g = car.vgear;
+    car.vhold -= dt;
+    if (car.vhold <= 0) {
+      if (g < VG.length && kmh * per(g) > up) { g++; car.vshift = 0.12; car.vhold = 0.7; }
+      else if (g > 1 && kmh * per(g) < down && kmh * per(g - 1) < up * 0.92) { g--; car.vshift = 0.1; car.vhold = 0.7; }
+    }
+    car.vgear = g;
+    let r = kmh * per(g);
+    if (g === 1) r = Math.max(r, idle + ped * 1600);   // pulling away: the clutch or converter lets the revs flare
+    r = Math.min(E.lim, Math.max(idle, r));
+    let load = ped;
+    if (car.vshift > 0) { car.vshift -= dt; load *= 0.25; }   // a brief cut so the shift is audible
+    return { rpm: r, load, spd, gear: g };
+  }
+
+  // ---- Drive and rev models -------------------------------------------------
+  const GBOX = {
+    'Worn 4-speed muscle car': { gbRatios: 0, shiftT: 0.45, clutchIn: 0.14, clutchOut: 0.3, fly: 0.95, lift: 0, revMatch: 0, acc: 0.5, wear: 0.6, syn: 0.55, lash: 0.75, consistency: 0.4, judder: 0.45 },
+    'Tidy 4-speed, heel-and-toe': { gbRatios: 1, shiftT: 0.3, clutchIn: 0.11, clutchOut: 0.22, fly: 1.1, lift: 0, revMatch: 1, acc: 0.85, wear: 0.15, syn: 0.15, lash: 0.4, consistency: 0.75, judder: 0.05 },
+    'Double-clutch, tired synchros': { gbRatios: 0, shiftT: 0.5, clutchIn: 0.15, clutchOut: 0.28, fly: 1.15, lift: 0, revMatch: 2, acc: 0.75, wear: 0.35, syn: 0.85, lash: 0.6, consistency: 0.55, judder: 0.25 },
+    'Drag-strip power shift': { gbRatios: 1, shiftT: 0.12, clutchIn: 0.05, clutchOut: 0.07, fly: 1.2, lift: 1, revMatch: 0, acc: 0.7, wear: 0.3, syn: 0.25, lash: 0.85, consistency: 0.65, judder: 0.2 },
+    'Modern 6-speed, street': { gbRatios: 2, shiftT: 0.42, clutchIn: 0.12, clutchOut: 0.28, fly: 0.85, lift: 0, revMatch: 1, acc: 0.92, wear: 0.05, syn: 0.05, lash: 0.15, consistency: 0.75, judder: 0.05 },
+    'Modern 6-speed, quick hands': { gbRatios: 2, shiftT: 0.16, clutchIn: 0.07, clutchOut: 0.13, fly: 0.85, lift: 0, revMatch: 1, acc: 0.97, wear: 0, syn: 0, lash: 0.12, consistency: 0.88, judder: 0 },
+    'Modern 10-speed auto': { gbRatios: 3, shiftT: 0.02, clutchIn: 0.035, clutchOut: 0.07, fly: 0.9, lift: 0.15, revMatch: 1, acc: 1, wear: 0, syn: 0, lash: 0.03, consistency: 0.98, judder: 0 }
+  };
+  addPresets('presetsG', GBOX);
+  const gbx = new Gearbox();
+  const gbxCfg = () => ({ ratios: S.gbRatios, shiftT: S.shiftT, clutchIn: S.clutchIn, clutchOut: S.clutchOut, fly: S.fly, lift: S.lift, rev: S.revMatch, acc: S.acc, wear: S.wear, syn: S.syn, lash: S.lash, vary: 1 - S.consistency, judder: S.judder });
+  const sim = { load: 0, rpm: 950, cut: 0, spd: 0 };
+  let mode = 'drive', pedal = false;
+  function resetSim() { Object.assign(sim, { load: 0, rpm: S.idle, cut: 0, spd: 0 }); gbx.set(gbxCfg()); gbx.reset(S.idle); }
+  function stepRev(dt) {
+    // Free revving in neutral, with a fuel-cut limiter.
+    const lim = ENGINES[S.engine].lim;
+    if (sim.cut > 0) sim.cut -= dt;
+    const thr = pedal && sim.cut <= 0;
+    if (thr) sim.rpm += dt * 11000 * Math.max(0.15, 1 - sim.rpm / (lim + 1100));
+    else sim.rpm -= dt * ((sim.rpm - S.idle) * 0.9 + (sim.rpm > S.idle + 60 ? 700 : 0));
+    if (sim.rpm >= lim) { sim.rpm = lim; sim.cut = 0.07; }
+    if (sim.rpm < S.idle) sim.rpm = S.idle;
+    sim.load += ((thr ? 0.7 : 0) - sim.load) * Math.min(1, dt * (thr ? 14 : 18));
+    sim.spd = 0;
+    return sim.rpm;
+  }
+  const HINTS = {
+    drive: 'Hold the pedal or the space bar. A simulated driver shifts the gearbox set up under Gearbox and driver. Let go to brake and hear the downshifts.',
+    rev: 'Neutral. Tap the pedal for blips, hold it to hit the limiter. Leave it alone to hear the idle lope.',
+    manual: 'Set engine speed and load yourself with the first two sliders under Engine.',
+    car: 'Engine speed and load come from a car. With the simulated car, hold the pedal to floor it or use the pedal slider below.'
+  };
+  function setMode(m) {
+    mode = m;
+    $('modeDrive').setAttribute('aria-pressed', m === 'drive');
+    $('modeRev').setAttribute('aria-pressed', m === 'rev');
+    $('modeManual').setAttribute('aria-pressed', m === 'manual');
+    $('modeCar').setAttribute('aria-pressed', m === 'car');
+    $('carPanel').hidden = m !== 'car';
+    if (m !== 'car') { carStop(); if (car.sim) { car.sim = null; } carStatus('Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or in Bluefy on iPhone.'); }
+    $('pedal').disabled = m === 'manual';
+    $('pedal').textContent = m === 'rev' ? 'Hold to rev' : 'Hold to accelerate';
+    SPEC[0].input.disabled = SPEC[1].input.disabled = m !== 'manual';
+    $('modeHint').textContent = HINTS[m];
+    pedal = false; $('pedal').classList.remove('down');
+    resetSim();
+  }
+  function setView(v) {
+    S.view = v;
+    $('viewCabin').setAttribute('aria-pressed', v === 0);
+    $('viewOut').setAttribute('aria-pressed', v === 1);
+    apply();
+  }
+  $('modeDrive').addEventListener('click', () => setMode('drive'));
+  $('modeRev').addEventListener('click', () => setMode('rev'));
+  $('modeManual').addEventListener('click', () => setMode('manual'));
+  $('modeCar').addEventListener('click', () => setMode('car'));
+  function setEngine(e, loadDefaults) {
+    S.engine = e;
+    $('engLS').setAttribute('aria-pressed', e === 0);
+    $('engEJ').setAttribute('aria-pressed', e === 1);
+    if (loadDefaults) { const E = ENGINES[e]; loadPreset(E.presets[Object.keys(E.presets)[0]]); loadPreset(BLOWER[E.blower]); }
+    buildEnginePresets();
+    resetSim();
+    apply();
+  }
+  $('engLS').addEventListener('click', () => { if (S.engine !== 0) setEngine(0, true); });
+  $('engEJ').addEventListener('click', () => { if (S.engine !== 1) setEngine(1, true); });
+  $('viewCabin').addEventListener('click', () => setView(0));
+  $('viewOut').addEventListener('click', () => setView(1));
+  const pd = $('pedal');
+  const press = on => { if (mode === 'manual' || (mode === 'car' && !car.sim)) return; pedal = on; pd.classList.toggle('down', on); };
+  pd.addEventListener('pointerdown', e => { e.preventDefault(); try { pd.setPointerCapture(e.pointerId); } catch (x) {} press(true); });
+  pd.addEventListener('pointerup', () => press(false));
+  pd.addEventListener('pointercancel', () => press(false));
+  pd.addEventListener('lostpointercapture', () => press(false));
+  window.addEventListener('keydown', e => {
+    if (e.code !== 'Space' || mode === 'manual' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    e.preventDefault(); if (!e.repeat) press(true);
+  });
+  window.addEventListener('keyup', e => { if (e.code === 'Space') press(false); });
+  window.addEventListener('blur', () => press(false));
+
+  // ---- Spectrogram ------------------------------------------------------------
+  const cv = $('spec'), g2 = cv.getContext('2d');
+  const FMIN = 20, FMAX = 12000;
+  const LUT = new Array(256);
+  {
+    const stops = [[0, 16, 19, 23], [0.45, 120, 45, 20], [0.75, 255, 122, 61], [1, 255, 240, 210]];
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255; let a = stops[0], b = stops[stops.length - 1];
+      for (let j = 0; j < stops.length - 1; j++) if (x >= stops[j][0] && x <= stops[j + 1][0]) { a = stops[j]; b = stops[j + 1]; }
+      const t = (x - a[0]) / ((b[0] - a[0]) || 1);
+      LUT[i] = 'rgb(' + Math.round(a[1] + (b[1] - a[1]) * t) + ',' + Math.round(a[2] + (b[2] - a[2]) * t) + ',' + Math.round(a[3] + (b[3] - a[3]) * t) + ')';
+    }
+  }
+  g2.fillStyle = LUT[0]; g2.fillRect(0, 0, cv.width, cv.height);
+  for (const f of [30, 60, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+    const t = document.createElement('span');
+    t.className = 'tick';
+    t.style.top = (100 * (1 - Math.log(f / FMIN) / Math.log(FMAX / FMIN))) + '%';
+    t.textContent = f >= 1000 ? (f / 1000) + 'k' : f;
+    $('scope').appendChild(t);
+  }
+  let bins = null;
+  function drawSpec() {
+    if (!analyser || !running) return;
+    if (!bins) bins = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteFrequencyData(bins);
+    const W = cv.width, H = cv.height, step = 2;
+    g2.drawImage(cv, -step, 0);
+    const hzPerBin = ctx.sampleRate / analyser.fftSize, ratio = FMAX / FMIN;
+    for (let y = 0; y < H; y++) {
+      const f1 = FMIN * Math.pow(ratio, 1 - (y + 1) / H), f2 = FMIN * Math.pow(ratio, 1 - y / H);
+      const b1 = Math.floor(f1 / hzPerBin), b2 = Math.max(b1, Math.floor(f2 / hzPerBin));
+      let m = 0;
+      for (let b = b1; b <= b2 && b < bins.length; b++) if (bins[b] > m) m = bins[b];
+      g2.fillStyle = LUT[m];
+      g2.fillRect(W - step, y, step, 1);
+    }
+  }
+
+  // ---- Main loop --------------------------------------------------------------
+  let lastT = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+    let rpm, load, spd = 0, carGear = '';
+    if (mode === 'drive') {
+      const E = ENGINES[S.engine], k = Math.max(1, Math.round(dt / 0.001));
+      for (let i = 0; i < k; i++) gbx.step(dt / k, pedal, { idle: S.idle, lim: E.lim, shift: E.shift });
+      rpm = gbx.rpmOut; load = gbx.loadOut; spd = Math.min(1, gbx.v / 9000);
+    }
+    else if (mode === 'rev') { rpm = stepRev(dt); load = sim.load; }
+    else if (mode === 'car') {
+      if (car.live) { const c = carTargets(dt); rpm = c.rpm; load = c.load; carGear = c.gear; }   // no synthetic road noise: the car makes its own
+      else { rpm = S.idle; load = 0; carGear = '\u2013'; }
+      const now = performance.now();
+      if (now - car.nT > 1000) { car.rate = car.n * 1000 / (now - car.nT); car.n = 0; car.nT = now; }
+      $('cRpm').textContent = car.live ? Math.round(car.rpm) : '\u2013';
+      $('cSpd').textContent = car.live ? Math.round(car.kmh / 1.609) : '\u2013';
+      $('cPed').textContent = car.live ? Math.round(car.ped * 100) : '\u2013';
+      $('cRate').textContent = car.live ? car.rate.toFixed(1) : '\u2013';
+    }
+    else { rpm = S.rpm; load = S.load; }
+    if (mode !== 'manual') { setVal('rpm', Math.round(rpm / 10) * 10); setVal('load', Math.round(load * 100) / 100); }
+    if (send) send({ rpm: rpm, load: load, spd: spd, clunkN: gbx.clunkN, clunkAmp: gbx.clunkAmp, grindN: gbx.grindN, grindAmp: gbx.grindAmp, grindHz: gbx.grindHz });
+    const spool = S.engine ? Math.pow(Math.max(0, Math.min(1, (rpm - 2300) / 1700)), 1.5) : Math.min(1, Math.pow(rpm / 2800, 1.3));
+    const bst = S.boost * load * load * spool;
+    $('gRpm').textContent = Math.round(rpm);
+    $('gGear').textContent = mode === 'drive' ? gbx.label() : mode === 'rev' ? 'N' : mode === 'car' ? carGear : '–';
+    $('gLoad').textContent = Math.round(load * 100);
+    $('gBoost').textContent = (bst * 14.5).toFixed(1);
+    $('gFire').textContent = Math.round(rpm * ENGINES[S.engine].nc / 120);
+    $('gLobe').textContent = Math.round(rpm * effRatio() / 60 * S.lobes);
+    drawSpec();
+    requestAnimationFrame(frame);
+  }
+  $('copy').addEventListener('click', async () => {
+    const ta = $('json');
+    try { await navigator.clipboard.writeText(ta.value); $('copy').textContent = 'Copied'; }
+    catch (e) { ta.focus(); ta.select(); $('copy').textContent = 'Selected, press Ctrl or Cmd + C'; }
+    setTimeout(() => { $('copy').textContent = 'Copy settings'; }, 2500);
+  });
+  setMode('drive');
+  setEngine(S.engine, false);
+  setView(S.view);
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
