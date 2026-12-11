@@ -822,18 +822,41 @@ class SimLink {
     if (cmd.startsWith('AT')) return cmd === 'ATZ' ? 'ELM327 v1.5' : 'OK';
     const h2 = n => (Math.max(0, Math.min(255, Math.round(n))) | 0).toString(16).toUpperCase().padStart(2, '0');
     const c = this.car;
-    switch (cmd.slice(0, 4)) {
-      case '0100': return '4100BE3FA813';
-      case '010C': { const r = Math.round(c.rpm * 4); return '410C' + h2(r >> 8) + h2(r & 255); }
-      case '010D': return '410D' + h2(c.v);
-      case '0149': return '4149' + h2((0.15 + 0.63 * c.pedal) * 255);
-      case '0111': return '4111' + h2((0.12 + 0.6 * c.pedal) * 255);
-      default: return 'NO DATA';
-    }
+    if (cmd.startsWith('0100')) return '4100BE3FA813';
+    if (!cmd.startsWith('01')) return 'NO DATA';
+    const one = pid => {
+      switch (pid) {
+        case '0C': { const r = Math.round(c.rpm * 4); return '0C' + h2(r >> 8) + h2(r & 255); }
+        case '0D': return '0D' + h2(c.v);
+        case '49': return '49' + h2((0.15 + 0.63 * c.pedal) * 255);
+        case '11': return '11' + h2((0.12 + 0.6 * c.pedal) * 255);
+        default: return '';
+      }
+    };
+    let body = '', s = cmd.slice(2);
+    if (s.length % 2) s = s.slice(0, -1);              // drop the "expect one reply" digit
+    for (let i = 0; i < s.length; i += 2) body += one(s.substr(i, 2));
+    return body ? '41' + body : 'NO DATA';
   }
   close() {}
 }
 
+// Data bytes for each Mode 01 PID we use. A reply can carry several PIDs back to back.
+const PIDLEN = { '0C': 2, '0D': 1, '11': 1, '49': 1 };
+function obdMulti(txt) {
+  const out = {};
+  for (const line of String(txt).split(/[\r\n]+/)) {
+    const s = line.replace(/\s+/g, '').toUpperCase(); let i = s.indexOf('41');
+    if (i < 0 || !/^[0-9A-F]+$/.test(s.slice(i))) continue;
+    i += 2;
+    while (i + 2 <= s.length) {
+      const pid = s.substr(i, 2), n = PIDLEN[pid]; if (!n || i + 2 + 2 * n > s.length) break;
+      const b = []; for (let j = 0; j < n; j++) b.push(parseInt(s.substr(i + 2 + 2 * j, 2), 16));
+      out[pid] = b; i += 2 + 2 * n;
+    }
+  }
+  return out;
+}
 // Pull the data bytes for one Mode 01 PID out of an adapter reply, or null.
 function obdBytes(txt, pid) {
   for (const line of String(txt).split(/[\r\n]+/)) {
@@ -848,7 +871,7 @@ function obdBytes(txt, pid) {
 }
 
 class Elm {
-  constructor(link) { this.link = link; this.buf = ''; this.wait = null; this.suffix = '1'; this.pedalPid = '49'; link.onData = s => this.feed(s); }
+  constructor(link) { this.link = link; this.buf = ''; this.wait = null; this.suffix = '1'; this.pedalPid = '49'; this.multi = false; link.onData = s => this.feed(s); }
   feed(s) {
     this.buf += s;
     const i = this.buf.indexOf('>');
@@ -875,22 +898,33 @@ class Elm {
     // Accelerator pedal position is what the driver asks for; throttle plate position is the fallback.
     const p = await this.cmd('0149' + this.suffix, 1500).catch(() => '');
     this.pedalPid = obdBytes(p, '49') ? '49' : '11';
+    // CAN cars answer up to six PIDs in one request, which halves the wait for each reading. Older cars can't.
+    const m = obdMulti(await this.cmd('010C' + this.pedalPid + this.suffix, 1500).catch(() => ''));
+    this.multi = !!(m['0C'] && m[this.pedalPid]);
   }
 }
 
-// Polls rpm every other request, alternating speed and pedal in between.
+// Polls what the sound follows most often: rpm when it follows the real engine, the pedal when it makes its own
+// revs from pedal and road speed. Where the car allows it, two readings come back from each request.
 class Poller {
-  constructor(elm, onSample, onError) { this.elm = elm; this.onSample = onSample; this.onError = onError; this.running = false; this.fails = 0; }
+  constructor(elm, onSample, onError, prefer) { this.elm = elm; this.onSample = onSample; this.onError = onError; this.prefer = prefer || (() => 'rpm'); this.running = false; this.fails = 0; }
+  next(k) {
+    const P = this.elm.pedalPid, rpm = this.prefer() === 'rpm';
+    if (this.elm.multi) return k % 5 === 4 ? (rpm ? ['0D'] : ['0C']) : (rpm ? ['0C', P] : [P, '0D']);
+    const seq = rpm ? ['0C', P, '0C', P, '0C', '0D'] : [P, '0D', P, '0D', P, '0C'];
+    return [seq[k % seq.length]];
+  }
   async run() {
-    const seq = ['0C', this.elm.pedalPid, '0C', '0D'];
     let k = 0;
     this.running = true;
     while (this.running) {
-      const pid = seq[k++ % seq.length];
+      const pids = this.next(k++);
       try {
-        const txt = await this.elm.cmd('01' + pid + this.elm.suffix, 1000);
-        const b = obdBytes(txt, pid);
-        if (b) { this.fails = 0; this.onSample(pid, b, performance.now()); }
+        const txt = await this.elm.cmd('01' + pids.join('') + this.elm.suffix, 1000);
+        const got = obdMulti(txt), t = performance.now(); let any = false;
+        for (const p of pids) if (got[p]) { any = true; this.onSample(p, got[p], t); }
+        if (any) this.fails = 0;
+        else if (++this.fails > 8) { this.running = false; this.onError(new Error('no readings from the car')); }
       } catch (e) {
         if (++this.fails > 8) { this.running = false; this.onError(e); }
       }
@@ -1290,13 +1324,27 @@ class Gearbox {
   // iOS mutes Web Audio in silent mode. Asking for the "playback" session fixes that on a top-level page; inside a
   // cross-origin frame iOS ignores the request, so a silent media track also plays to move audio onto the media channel.
   const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  let unlock = null, path = '', dspLoad = null;
+  let unlock = null, unlockRate = 0, path = '', dspLoad = null;
+  const TOP = (() => { try { return window.top === window; } catch (e) { return false; } })();
+  function sessionOn() { try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return TOP; } } catch (e) {} return false; }
+  // A silent WAV at the audio context's own rate. iOS crackles badly when a media track and Web Audio run at
+  // different sample rates, so the track must never be the old 44.1 kHz one while the context runs at 48 kHz.
+  function silentWav(sr) {
+    const n = Math.round(sr / 2), buf = new ArrayBuffer(44 + 2 * n), v = new DataView(buf), w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + 2 * n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, 2 * sr, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, 2 * n, true);
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
   function mediaOn() {
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+    // On a top-level page the audio session alone is enough; the silent track is only for frames that ignore it.
+    if (sessionOn() || !IOS) return;
     try {
+      const sr = ctx ? ctx.sampleRate : 48000;
+      if (unlock && unlockRate !== sr) { try { unlock.pause(); } catch (e) {} unlock = null; }
       if (!unlock) {
+        unlockRate = sr;
         unlock = document.createElement('audio');
-        unlock.src = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//tAwAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAoAAARCgAQEBYWHR0dIyMpKSkvLzU1NTs7QUFBSEhOTk5UVFpaWmBgZmZmbGxycnJ5eX9/f4WFi4uLkZGXl5ednaOjo6qqsLCwtra8vLzCwsjIyM7O1dXV29vh4eHn5+3t7fPz+fn5//8AAAAATGF2YzYwLjMxAAAAAAAAAAAAAAAAJAV8AAAAAAAAEQrbF4fMAAAAAAD/+xDEAAPAAAGkAAAAIAAANIAAAARMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsQpg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMRTg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxH0DwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxKcDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE0IPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FMy4xMDBV//sQxNYDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xLE1YPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDE1gPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EsTVg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMTWA8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sSxNWDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
+        unlock.src = silentWav(sr);
         unlock.loop = true; unlock.setAttribute('playsinline', ''); unlock.setAttribute('x-webkit-airplay', 'deny');
         unlock.disableRemotePlayback = true; unlock.preload = 'auto';
       }
@@ -1309,15 +1357,21 @@ class Gearbox {
     if (!ctx) { el.textContent = 'Audio is off.'; return; }
     let t = 'Audio ' + (ctx.state === 'running' ? 'running' : ctx.state) + ', ' + path + ', ' + Math.round(ctx.sampleRate / 100) / 10 + ' kHz.';
     if (dspLoad != null && ctx.state === 'running') t += ' Engine model load ' + Math.round(dspLoad * 100) + ' %' + (dspLoad > 0.6 ? ', close to the limit: expect crackles.' : '.');
-    if (IOS) t += ' On iPhone, if you hear nothing, turn off silent mode and turn the volume up.';
+    if (IOS) t += ' On iPhone, if you hear nothing, turn off silent mode and turn the volume up. If it crackles after plugging into CarPlay or headphones, press Stop audio, then Start audio.';
     el.textContent = t;
   }
   function withTimeout(pr, ms) { return Promise.race([pr, new Promise((ok, no) => setTimeout(() => no(new Error('timeout')), ms))]); }
   async function startAudio() {
-    mediaOn();
+    // Always a fresh context: plugging into CarPlay or headphones can change the phone's sample rate, and an old
+    // context left at the previous rate crackles. Stop then Start rebuilds it at the current rate.
+    if (refSrc) stopRef();
+    if (ctx) { const old = ctx; ctx = null; try { old.close(); } catch (e) {} }
+    peaks.length = 0; dspLoad = null;
+    sessionOn();
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC();
     ctx.resume();
+    mediaOn();
     ctx.onstatechange = showStatus;
     const merger = ctx.createChannelMerger(2);
     // blower whine goes through the intake resonances and the cabin filter, then into both channels
@@ -1371,9 +1425,8 @@ class Gearbox {
   }
   $('power').addEventListener('click', async () => {
     try {
-      if (!ctx) { await startAudio(); running = true; }
-      else if (running) { mediaOff(); await ctx.suspend(); running = false; }
-      else { mediaOn(); await ctx.resume(); running = true; }
+      if (ctx && running) { mediaOff(); await ctx.suspend(); running = false; }
+      else { await startAudio(); running = true; }
       $('power').textContent = running ? 'Stop audio' : 'Start audio';
       showStatus();
     } catch (err) {
@@ -1460,11 +1513,11 @@ class Gearbox {
       link.onClose = () => { carStop(); carStatus('The adapter disconnected.'); };
       const elm = new Elm(link); car.elm = elm;
       await elm.init(carStatus);
-      car.poller = new Poller(elm, carSample, e => { carStop(); carStatus('Lost contact with the adapter: ' + e.message); });
+      car.poller = new Poller(elm, carSample, e => { carStop(); carStatus('Lost contact with the adapter: ' + e.message); }, () => (S.carMap === 0 ? 'rpm' : 'pedal'));
       car.poller.run();
       car.live = true; car.n = 0; car.nT = performance.now();
       car.vgear = 1; car.vshift = 0; car.vhold = 0; car.vrpm = S.idle;
-      carStatus('Connected to ' + link.name + '. Pedal from ' + (elm.pedalPid === '49' ? 'the accelerator pedal sensor' : 'throttle position, as the car does not report the pedal') + '.');
+      carStatus('Connected to ' + link.name + '. Pedal from ' + (elm.pedalPid === '49' ? 'the accelerator pedal sensor' : 'throttle position, as the car does not report the pedal') + '.' + (elm.multi ? ' The car answers two readings per request, so updates come twice as often.' : ''));
       $(simulated ? 'carSim' : 'carConnect').textContent = 'Disconnect';
       try { if (navigator.wakeLock) car.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
     } catch (e) {

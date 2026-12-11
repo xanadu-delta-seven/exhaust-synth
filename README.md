@@ -36,7 +36,7 @@ Click **Start audio** first. Browsers won't play sound until you interact with t
 4. With the phone on CarPlay, the sound plays through the car's speakers. On iPhone, turn silent mode off.
 5. Keep the page on screen (the phone pauses background pages and the adapter drops). Tap **Dark screen** while driving: a black screen costs an OLED phone almost nothing, so it runs cooler. In Bluefy, the "Low Data Mode" notice doesn't affect the page, which needs the internet only to load.
 
-The adapter is polled for engine speed and accelerator position, and the synth predicts ahead to hide the adapter's lag. **Car mode only reads data; it never writes to the car.** Keep your eyes on the road and set the volume before you drive.
+The adapter is polled for engine speed, road speed and accelerator position, most often for whichever the sound is following, two at a time where the car allows it, and the synth predicts ahead to hide the adapter's lag. If the sound crackles after plugging into CarPlay or headphones, press Stop audio, then Start audio: that rebuilds the audio at the phone's new sample rate. **Car mode only reads data; it never writes to the car.** Keep your eyes on the road and set the volume before you drive.
 
 ## How it works (short version)
 
