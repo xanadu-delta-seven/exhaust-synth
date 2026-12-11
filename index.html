@@ -52,6 +52,15 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     #pedal .lbl { position: relative; pointer-events: none; }
     #pedal.down { border-color: var(--accent); }
     #pedal:disabled { opacity: .4; cursor: default; }
+    /* jump bar: fixed along the bottom where a thumb reaches it, for getting around the page in a moving car */
+    body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+    #jump { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--bg) 90%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-top: 1px solid var(--line); }
+    #jump::-webkit-scrollbar { display: none; }
+    #jump button { flex: 0 0 auto; min-height: 48px; padding: 0 16px; font: 600 16px/1 var(--font-display); letter-spacing: .05em; text-transform: uppercase; background: var(--panel); }
+    #jump button[aria-current="true"] { border-color: var(--accent); color: var(--accent); }
+    #jump button[hidden] { display: none; }
+    #bench, #carPanel, #presetsE, .groups > .group, #export { scroll-margin-top: 12px; }
     #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #4a4f55; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; user-select: none; -webkit-user-select: none; }
     #dark[hidden] { display: none; }
     #dark .dk-rpm { font: 600 64px/1 var(--font-display); color: #6b5a50; }
@@ -102,7 +111,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
   </header>
 
   <section class="top">
-    <div class="panel bench">
+    <div class="panel bench" id="bench">
       <div class="row"><button id="power" class="primary" type="button">Start audio</button></div>
       <p class="hint" id="audioStatus" aria-live="polite">Audio is off.</p>
       <div class="row seg" role="group" aria-label="Engine">
@@ -171,12 +180,23 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     <div class="panel group" id="g-listen"><h2>Listening</h2></div>
   </section>
 
-  <section class="panel export">
+  <section class="panel export" id="export">
     <div class="row"><h2>Current settings</h2><span><button id="copy" type="button">Copy settings</button> <button id="load" type="button">Load settings</button></span></div>
     <textarea id="json" aria-label="Current settings as JSON. Paste settings here and press Load settings." spellcheck="false"></textarea>
     <p class="hint">Everything the model needs, so a tuned sound can move to an embedded board later. The blower presets are the ones fitted to your Mini, GT500 and Interceptor clips. The engine presets for both the LS and the EJ are first-principles starting points, not fits to recordings yet.</p>
   </section>
 </main>
+<nav id="jump" aria-label="Jump to a section">
+  <button type="button" data-to="bench">Controls</button>
+  <button type="button" data-to="carPanel" id="jumpCar" hidden>Car</button>
+  <button type="button" data-to="presetsE">Presets</button>
+  <button type="button" data-to="g-gear">Gearbox</button>
+  <button type="button" data-to="g-engine">Engine</button>
+  <button type="button" data-to="g-exhaust">Exhaust</button>
+  <button type="button" data-to="g-blower">Blower</button>
+  <button type="button" data-to="g-listen">Listening</button>
+  <button type="button" data-to="export">Settings</button>
+</nav>
 <div id="dark" hidden role="button" aria-label="Dark screen. Tap to show the controls."><div class="dk-rpm" id="dkRpm">&ndash;</div><div class="dk-sub" id="dkSub"></div><p>Tap to show the controls</p></div>
 
 <script id="dsp">
@@ -1530,6 +1550,26 @@ class Gearbox {
   let darkOn = false, darkT = 0;
   const setDark = on => { darkOn = on; $('dark').hidden = !on; };
   $('darkBtn').addEventListener('click', () => setDark(true));
+  // Jump bar: one tap to each section, and the section you're in is marked.
+  const jumpBtns = [...document.querySelectorAll('#jump button[data-to]')];
+  $('jump').addEventListener('click', e => {
+    const b = e.target.closest('button[data-to]'); const el = b && $(b.dataset.to); if (!el) return;
+    el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  });
+  let jumpRaf = 0;
+  const markJump = () => {
+    jumpRaf = 0; let cur = jumpBtns[0];
+    const vis = jumpBtns.filter(b => { const el = $(b.dataset.to); return !b.hidden && el && el.offsetParent !== null; });
+    for (const b of vis) if ($(b.dataset.to).getBoundingClientRect().top <= 110) cur = b;
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) {   // at the very bottom, the last section whose top shows
+      for (const b of vis) if ($(b.dataset.to).getBoundingClientRect().top < innerHeight - 100) cur = b;
+    }
+    for (const b of jumpBtns) b.setAttribute('aria-current', b === cur ? 'true' : 'false');
+    const nav = $('jump'), l = cur.offsetLeft, r = l + cur.offsetWidth;
+    if (l < nav.scrollLeft + 8) nav.scrollLeft = l - 8; else if (r > nav.scrollLeft + nav.clientWidth - 8) nav.scrollLeft = r - nav.clientWidth + 8;
+  };
+  addEventListener('scroll', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); }, { passive: true });
+  addEventListener('resize', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); });
   $('dark').addEventListener('click', () => setDark(false));
   $('carConnect').addEventListener('click', () => { if (car.live && !car.sim) carStop(); else { car.sim = null; carStart(false); } });
   $('carSim').addEventListener('click', () => { if (car.live && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
@@ -1606,7 +1646,7 @@ class Gearbox {
     $('modeRev').setAttribute('aria-pressed', m === 'rev');
     $('modeManual').setAttribute('aria-pressed', m === 'manual');
     $('modeCar').setAttribute('aria-pressed', m === 'car');
-    $('carPanel').hidden = m !== 'car';
+    $('carPanel').hidden = m !== 'car'; $('jumpCar').hidden = m !== 'car';
     if (m !== 'car') { carStop(); if (car.sim) { car.sim = null; } carStatus('Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or on iPhone in Safari with the beacio extension or in Bluefy.'); }
     $('pedal').disabled = m === 'manual';
     pedalText = m === 'rev' ? 'Hold to rev' : 'Hold to accelerate';
