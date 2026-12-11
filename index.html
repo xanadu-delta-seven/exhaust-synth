@@ -243,7 +243,7 @@ class EngineDSP {
       // exhaust
       engine: 0, primary: 0.85, uel: 0.05, spread: 0, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, turbine: 0,
       // listening
-      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, overrun: 0, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
+      view: 0, exhaust: 1, shell: 0.5, vib: 0.5, near: 1, nearK: 0.25, shellK: 0.5, turbK: 0.4, turbLo: 250, turbHi: 1400, inOut: 0.08, pos: 1, chuff: 0, bark: 0, barkTone: 0.5, flow: 0, breath: 0, nearLp: 190, soft: 0, softW: 0.18, mfBright: 0, revBright: 0, overrun: 0, boom: 1, ring: 0.65, ringTone: 0.75, jit: 1, nearHp: 35, chop: 0.6, cabinNoise: 0.5,
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2, wFloor: 0.04,
@@ -296,7 +296,11 @@ class EngineDSP {
     this.sh = 0; this.drift = 0; this.svL = 0; this.svB = 0; this.K = 24;
     this.amps = new Float64Array(this.K + 1); this.ampT = new Float64Array(this.K + 1); this.gA1 = 0; this.gA2 = 0;
   }
-  set(o) { for (const k in o) { const v = +o[k]; if (k in this.p && isFinite(v)) this.p[k] = v; } }
+  set(o) {
+    for (const k in o) { const v = +o[k]; if (k in this.p && isFinite(v)) this.p[k] = v; }
+    // cabin boom: the body's low modes. Through a real car's speakers the real cabin adds its own, so it can be turned down.
+    if (this.boomSet !== this.p.boom) { this.boomSet = this.p.boom; this.cab[1].set('pk', 46, 1.2, 6 * this.p.boom, this.sr); this.cab[2].set('pk', 95, 2, 3 * this.p.boom, this.sr); }
+  }
   rnd() { let s = this.seed; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.seed = s; return (s >>> 0) / 2147483648 - 1; }
   u01() { return 0.5 + 0.5 * this.rnd(); }
   gauss() { return (this.rnd() + this.rnd() + this.rnd()) * 1.0; }
@@ -1232,6 +1236,7 @@ class Gearbox {
     { g: 'gear', id: 'judder', label: 'Clutch judder', min: 0, max: 1, step: 0.05, def: 0.45, fmt: v => Math.round(v * 100) + ' %', hint: 'A glazed or oily clutch shudders as it bites, shaking the revs.' },
     { g: 'car', id: 'carMap', label: 'Engine speed comes from', def: 1, opts: [[0, 'The real engine'], [1, 'Virtual gears and road speed'], [2, 'The pedal, CVT-style']], hint: 'Virtual gears is how an EV would do it. CVT-style holds the revs where the pedal puts them while speed rises.' },
     { g: 'car', id: 'lookahead', label: 'Lag compensation', min: 0, max: 250, step: 10, def: 80, fmt: v => v + ' ms', hint: 'Predicts rpm and speed ahead from their trend, to cover the adapter\u2019s polling delay.' },
+    { g: 'car', id: 'spdVol', label: 'Louder with road speed', min: 0, max: 12, step: 0.5, def: 0, fmt: v => v ? '+' + v + ' dB at 60 mph' : 'off', hint: 'Turns the synth up as you go faster, like a car stereo does, so the car’s own road and wind noise doesn’t bury it. Idle stays where it is.' },
     { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: a steady part throttle. Holding the big pedal button overrides it with however far across you press; at zero, letting go brakes.' },
     { g: 'listen', id: 'volume', label: 'Volume', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => Math.round(v * 100) + ' %' },
     { g: 'listen', id: 'exhaust', label: 'Exhaust level', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Balance against the whine.' },
@@ -1239,12 +1244,14 @@ class Gearbox {
     { g: 'listen', id: 'near', label: 'Tailpipe low end', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Behind the car only: the low thump of the exhaust jet close to the tailpipes and through the ground, where most of the burble lives. Turn it down if your sub struggles.' },
     { g: 'listen', id: 'nearLp', label: 'Tailpipe thump tone', min: 80, max: 300, step: 1, def: 190, fmt: v => v + ' Hz', hint: 'Behind the car only: how high the close-up low end reaches. Lower is rounder, higher is punchier.' },
     { g: 'listen', id: 'shell', label: 'Pipe and floor rumble', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: low end that arrives through the hangers and floor rather than through the air.' },
+    { g: 'listen', id: 'boom', label: 'Cabin boom', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Cabin only: the body’s low resonances that make a cabin drone, worst at idle. Playing through a real car’s speakers, the real cabin adds its own, so try about 0.3 there.' },
     { g: 'listen', id: 'vib', label: 'Engine vibration', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: the firing beat that comes through the engine mounts and body, strongest under load.' },
     { g: 'listen', id: 'cabinNoise', label: 'Road and wind noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only, scaled by road speed in Drive.' },
     { g: 'listen', id: 'cabin', label: 'Whine cabin filter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => (cabinHz(v) / 1000).toFixed(1) + ' kHz' }
   ];
   const ENGINES = [{ blower: 'No blower', lim: 6500, shift: 6300, nc: 8, presets: {
     'Muscle car idle (’68 Hemi)': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.05, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.44, uel: 0.65, spread: 0.82, ring: 0.69, ringTone: 0.65, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 0, pipe: 1.95, muffler: 3, rasp: 0.19, turb: 0.29, crackle: 0, pos: 0, near: 0.15, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1.5 },
+    'In the car (tuned in the cabin)': { idle: 740, cam: 0.74, chop: 0.81, bark: 2.61, barkTone: 0.16, jit: 1.89, cv: 0.21, boost: 0.85, unsteady: 0.8, intake: 0, mech: 0, primary: 0.45, uel: 0.74, spread: 1, ring: 1, ringTone: 0.94, flow: 0.88, breath: 1.98, soft: 0.54, softW: 0.11, cross: 0, pipe: 2.95, muffler: 3, rasp: 0.29, turb: 0.34, crackle: 0, overrun: 1, mfBright: 0.77, revBright: 0.41, pos: 0, near: 0.16, nearLp: 300, shell: 0.06, vib: 1, cabinNoise: 0, exhaust: 0.71, cabin: 1, view: 0 },
     '’68 big-block chase car': { idle: 740, cam: 1, chop: 0.25, bark: 0.15, barkTone: 0.79, jit: 0.35, cv: 0.1, boost: 0.73, unsteady: 0.8, intake: 1, mech: 0, primary: 0.34, uel: 0.78, spread: 1, ring: 0.3, ringTone: 0.33, flow: 0.83, breath: 0.97, soft: 0.67, softW: 0.15, cross: 1, pipe: 2.79, muffler: 3, rasp: 0.11, turb: 0.29, crackle: 0, pos: 1, near: 0.02, nearLp: 190, shell: 0.5, mfBright: 1, revBright: 1.33, overrun: 1 },
     'Lumpy LS, H-pipe': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 0, rasp: 0.35, turb: 0.5, crackle: 0.25, shell: 0.5, revBright: 1, mfBright: 0.5 },
     'Straight-through mufflers': { idle: 950, cam: 0.8, cv: 0.06, boost: 0.6, intake: 0.5, mech: 0.25, primary: 0.85, cross: 1, pipe: 2.4, muffler: 1, rasp: 0.45, turb: 0.55, crackle: 0.35, shell: 0.5, revBright: 1, mfBright: 0.5 },
@@ -1300,7 +1307,7 @@ class Gearbox {
   }
   function show(c) { if (c.fmt) $('o-' + c.id).textContent = c.fmt(S[c.id]); }
   function setVal(id, v) { const c = SPEC.find(x => x.id === id); if (!c) return; S[id] = v; c.input.value = v; show(c); }
-  function loadPreset(pr) { setVal('pitch', 0); for (const k in pr) setVal(k, pr[k]); }
+  function loadPreset(pr) { setVal('pitch', 0); for (const k in pr) setVal(k, pr[k]); if ('view' in pr && typeof setView === 'function') setView(pr.view); }
   function addPresets(box, set) {
     for (const name in set) {
       const b = document.createElement('button');
@@ -1320,7 +1327,7 @@ class Gearbox {
   let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
-  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'boom', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
     'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
@@ -1333,7 +1340,7 @@ class Gearbox {
       const t = ctx.currentTime;
       peaks.forEach((f, i) => { f.frequency.setTargetAtTime(FORMANTS[i][0] / S.size, t, 0.03); f.gain.setTargetAtTime(FORMANTS[i][2] * S.reso, t, 0.03); });
       lp.frequency.setTargetAtTime(S.view ? 5000 : cabinHz(S.cabin), t, 0.03);
-      master.gain.setTargetAtTime(S.volume * S.volume * 3, t, 0.03);
+      master.gain.setTargetAtTime(S.volume * S.volume * 3 * spdG, t, 0.03);
     }
     if (typeof gbx !== 'undefined') gbx.set(gbxCfg());
     const o = Object.assign({}, S); delete o.rpm; delete o.load;
@@ -1579,6 +1586,9 @@ class Gearbox {
     const now = performance.now(), la = S.lookahead / 1000, E = ENGINES[S.engine], idle = S.idle;
     const ageR = Math.min(0.3, Math.max(0, (now - car.rpmT) / 1000) + la), ageV = Math.min(0.5, Math.max(0, (now - car.kmhT) / 1000) + la);
     const real = Math.max(0, car.rpm + Math.max(-350, Math.min(350, car.rpmV * ageR))), kmh = Math.max(0, car.kmh + car.kmhV * ageV), ped = car.ped, spd = Math.min(1, kmh / 160);   // the rpm prediction is capped so a sudden lift can't overshoot
+    // Louder with road speed, like a car stereo, so the car's own road and wind noise doesn't bury the synth.
+    const spG = Math.pow(10, S.spdVol * Math.min(1.3, car.kmh / 96.6) / 20);
+    if (master && Math.abs(spG - spdG) > 0.01) { spdG = spG; master.gain.setTargetAtTime(S.volume * S.volume * 3 * spdG, ctx.currentTime, 0.4); }
     if (S.carMap === 0) return { rpm: Math.max(500, real), load: ped, spd, gear: 'real' };
     if (S.carMap === 2) {
       const tgt = Math.min(E.shift, Math.max(idle, 1300 + 7 * kmh + Math.pow(ped, 1.3) * (E.shift - 1500)));
@@ -1641,6 +1651,7 @@ class Gearbox {
     car: 'Engine speed and load come from a car. With the simulated car, hold the pedal to floor it or use the pedal slider below.'
   };
   function setMode(m) {
+    if (m !== 'car' && master && spdG !== 1) { spdG = 1; master.gain.setTargetAtTime(S.volume * S.volume * 3, ctx.currentTime, 0.3); }
     mode = m;
     $('modeDrive').setAttribute('aria-pressed', m === 'drive');
     $('modeRev').setAttribute('aria-pressed', m === 'rev');
@@ -1727,7 +1738,7 @@ class Gearbox {
     $('scope').appendChild(t);
   }
   let bins = null;
-  let lastSpec = 0;
+  let lastSpec = 0, spdG = 1;
   function drawSpec() {
     if (!analyser || !running || darkOn || document.hidden) return;
     const now = performance.now(); if (now - lastSpec < 32) return; lastSpec = now;

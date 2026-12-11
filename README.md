@@ -38,6 +38,8 @@ Click **Start audio** first. Browsers won't play sound until you interact with t
 
 The adapter is polled for engine speed, road speed and accelerator position, most often for whichever the sound is following, two at a time where the car allows it, and the synth predicts ahead to hide the adapter's lag. If the sound crackles after plugging into CarPlay or headphones, press Stop audio, then Start audio: that rebuilds the audio at the phone's new sample rate. **Car mode only reads data; it never writes to the car.** Keep your eyes on the road and set the volume before you drive.
 
+Through a car's speakers, the real cabin adds its own bass boom, and road and wind noise bury the synth at speed, so idle can seem louder than full throttle. To balance it, start from the **In the car (tuned in the cabin)** preset, turn **Cabin boom** down to about 0.3, and set **Louder with road speed** to about +6 dB.
+
 ## How it works (short version)
 
 - **Firing:** each cylinder fires on its real firing order and angle. Cycle-to-cycle variation, cam lope, partial burns at idle and firing jitter keep it from sounding mechanical.
