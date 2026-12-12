@@ -63,6 +63,17 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
     #bench, #carPanel, #presetsE, .groups > .group, #export { scroll-margin-top: 12px; }
     #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #4a4f55; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; user-select: none; -webkit-user-select: none; }
     #dark[hidden] { display: none; }
+    #dark[data-lv="slow"] .dk-sub { color: #9a7a2e; }
+    #dark[data-lv="bad"] .dk-sub { color: #a8483a; }
+    .health { padding-left: 10px; border-left: 3px solid var(--line); }
+    .health[data-lv="good"] { border-left-color: #3f8f5a; }
+    .health[data-lv="slow"] { border-left-color: #c9962c; color: var(--ink); }
+    .health[data-lv="bad"] { border-left-color: #d2452f; color: var(--ink); font-weight: 600; }
+    #jump button[data-lv="slow"] { border-color: #c9962c; }
+    #jump button[data-lv="bad"] { border-color: #d2452f; color: #d2452f; }
+    .carlog { margin-top: 14px; }
+    .carlog summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+    .carlog textarea { min-height: 200px; }
     #dark .dk-rpm { font: 600 64px/1 var(--font-display); color: #6b5a50; }
     #dark .dk-sub { font: 400 15px/1.3 var(--font-body); }
     #dark p { position: absolute; bottom: 28px; margin: 0; font: 400 13px/1 var(--font-body); color: #33383d; }
@@ -146,6 +157,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
           <button id="darkBtn" type="button">Dark screen</button>
         </div>
         <p class="hint" id="carStatus" aria-live="polite">Not connected. Needs a Bluetooth LE OBD-II adapter, and this page opened on its own in Chrome, or on iPhone in Safari with the beacio extension or in Bluefy.</p>
+        <p class="hint health" id="carHealth" hidden></p>
         <dl class="gauges">
           <div><dt>Car engine</dt><dd><span id="cRpm">&ndash;</span> <small>rpm</small></dd></div>
           <div><dt>Road speed</dt><dd><span id="cSpd">&ndash;</span> <small>mph</small></dd></div>
@@ -153,6 +165,12 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--panel); borde
           <div><dt>Updates</dt><dd><span id="cRate">&ndash;</span> <small>per s</small></dd></div>
         </dl>
         <div class="group" id="g-car"></div>
+        <details id="carLogBox" class="carlog">
+          <summary>Connection log</summary>
+          <p class="hint">Connects, dropouts, gaps while the page was in the background, and reply speeds every 20 seconds, with the time of day. Kept in this browser between visits.</p>
+          <textarea id="carLog" readonly rows="10" spellcheck="false" aria-label="Connection log"></textarea>
+          <div class="row"><button id="carLogCopy" type="button">Copy log</button><button id="carLogClear" type="button">Clear log</button></div>
+        </details>
       </div>
     </div>
     <div class="panel scopewrap">
@@ -750,24 +768,46 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (pr, ms, what) => Promise.race([pr, new Promise((ok, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
 
 class BleLink {
-  constructor() { this.onData = null; this.onClose = null; this.dev = null; this.tx = null; this.name = ''; }
-  async connect(log) {
-    log = log || (() => {});
-    if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, use Safari with the free beacio extension switched on, or the Bluefy browser; on a computer or Android, use Chrome.');
-    const pick = opts => navigator.bluetooth.requestDevice(opts);
-    const blocked = e => e && (e.name === 'SecurityError' || e.name === 'NotAllowedError');
-    try { this.dev = await pick({ acceptAllDevices: true, optionalServices: OBD_SERVICES }); }
-    catch (e) {
-      if (e && e.name === 'NotFoundError') throw new Error('No adapter chosen.');
-      if (blocked(e)) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site, and check the browser is allowed to use Bluetooth.');
-      // some browsers choke on the service list; ask once more without it before giving up
-      try { this.dev = await pick({ acceptAllDevices: true }); }
-      catch (e2) {
-        if (e2 && e2.name === 'NotFoundError') throw new Error('No adapter chosen.');
-        throw new Error('The Bluetooth list did not open (' + errText(e) + (errText(e2) !== errText(e) ? '; then ' + errText(e2) : '') + '). Check Bluetooth is on and the browser is allowed to use it.');
+  constructor() {
+    this.onData = null; this.onClose = null; this.dev = null; this.tx = null; this.rx = null; this.name = '';
+    const dec = new TextDecoder();
+    // one handler for the life of the link, so reopening never doubles up the incoming data
+    this.h = e => { if (this.onData) this.onData(dec.decode(e.target.value)); };
+    this.gone = () => { this.tx = null; if (this.onClose) this.onClose(); };
+  }
+  get connected() { return !!(this.tx && this.dev && this.dev.gatt && this.dev.gatt.connected); }
+  // Pick the adapter, then open the link. opt.device: one the browser already knows (no list needed).
+  // opt.name: show only that adapter in the list. Must start inside a tap, so nothing waits before requestDevice.
+  async connect(log, opt) {
+    log = log || (() => {}); opt = opt || {};
+    if (opt.device) this.dev = opt.device;
+    else {
+      if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, use Safari with the free beacio extension switched on, or the Bluefy browser; on a computer or Android, use Chrome.');
+      const pick = o => navigator.bluetooth.requestDevice(o);
+      const blocked = e => e && (e.name === 'SecurityError' || e.name === 'NotAllowedError');
+      const cancelled = () => { const x = new Error('No adapter chosen.'); x.cancelled = true; return x; };
+      const tries = opt.name ? [{ filters: [{ name: opt.name }], optionalServices: OBD_SERVICES }, { acceptAllDevices: true, optionalServices: OBD_SERVICES }, { acceptAllDevices: true }]
+        : [{ acceptAllDevices: true, optionalServices: OBD_SERVICES }, { acceptAllDevices: true }];   // some browsers choke on the service list
+      const errs = [];
+      for (const o of tries) {
+        try { this.dev = await pick(o); break; }
+        catch (e) {
+          if (e && e.name === 'NotFoundError') throw cancelled();
+          if (blocked(e) && !errs.length) throw new Error('Bluetooth is blocked here. Open the page directly in Bluefy (iPhone) or Chrome or Edge (computer, Android), not inside another site, and check the browser is allowed to use Bluetooth.');
+          errs.push(errText(e));
+        }
       }
+      if (!this.dev) throw new Error('The Bluetooth list did not open (' + [...new Set(errs)].join('; then ') + '). Check Bluetooth is on and the browser is allowed to use it.');
     }
     this.name = this.dev.name || 'adapter';
+    this.dev.removeEventListener('gattserverdisconnected', this.gone);
+    this.dev.addEventListener('gattserverdisconnected', this.gone);
+    await this.open(log);
+  }
+  // Open (or reopen) the link to the chosen adapter and find its serial channel.
+  async open(log) {
+    log = log || (() => {});
+    this.tx = null;
     // Opening the link can fail the first time on phones, so try a few times before giving up.
     let gatt = null, last = null;
     for (let i = 0; i < 3 && !gatt; i++) {
@@ -782,32 +822,34 @@ class BleLink {
     const KNOWN = { fff0: ['fff1', 'fff2'], ffe0: ['ffe1'], '18f0': ['2af0', '2af1'], e7810a71: ['bef8d6c9-9c21-4c9e-b632-bd58c1009f9f'], '6e400001': ['6e400003-b5a3-f393-e0a9-e50e24dcca9e', '6e400002-b5a3-f393-e0a9-e50e24dcca9e'] };
     const use = async s => {
       let chars = [];
-      try { chars = await s.getCharacteristics(); } catch (e) {}
+      try { chars = await within(s.getCharacteristics(), 5000, 'Listing'); } catch (e) {}
       if (!chars || !chars.length) {
+        chars = [];
         const key = s.uuid.startsWith('0000') ? s.uuid.slice(4, 8) : s.uuid.slice(0, 8);
-        for (const c of KNOWN[key] || []) { try { chars.push(await s.getCharacteristic(c.length === 4 ? U16(c) : c)); } catch (e) {} }
+        for (const c of KNOWN[key] || []) { try { chars.push(await within(s.getCharacteristic(c.length === 4 ? U16(c) : c), 5000, 'Reading')); } catch (e) {} }
       }
       const rx = chars.find(c => c.properties.notify || c.properties.indicate);
       const tx = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
       if (!rx || !tx) return false;
+      if (this.rx && this.rx !== rx) { try { this.rx.removeEventListener('characteristicvaluechanged', this.h); } catch (e) {} }
+      this.rx = rx;
+      rx.addEventListener('characteristicvaluechanged', this.h);
+      await within(rx.startNotifications(), 5000, 'Starting notifications');
       this.tx = tx;
-      const dec = new TextDecoder();
-      rx.addEventListener('characteristicvaluechanged', e => { if (this.onData) this.onData(dec.decode(e.target.value)); });
-      await rx.startNotifications();
-      this.dev.addEventListener('gattserverdisconnected', () => { if (this.onClose) this.onClose(); });
       return true;
     };
     for (const u of OBD_SERVICES) {
       let s = null;
-      try { s = await gatt.getPrimaryService(u); } catch (e) { continue; }
+      try { s = await within(gatt.getPrimaryService(u), 5000, 'Finding the service'); } catch (e) { continue; }
       tried.push(s.uuid);
       if (await use(s)) return;
     }
-    try { for (const s of await gatt.getPrimaryServices()) { if (!tried.includes(s.uuid)) { tried.push(s.uuid); if (await use(s)) return; } } } catch (e) {}
+    try { for (const s of await within(gatt.getPrimaryServices(), 5000, 'Listing services')) { if (!tried.includes(s.uuid)) { tried.push(s.uuid); if (await use(s)) return; } } } catch (e) {}
     throw new Error('Connected to ' + this.name + ', but it has no serial service I recognise' + (tried.length ? ' (it offers ' + tried.map(u => u.slice(4, 8)).join(', ') + ')' : '') + '. It may not be an ELM327-type adapter.');
   }
   async write(str) {
     const bytes = new TextEncoder().encode(str), t = this.tx;
+    if (!t) throw new Error('not connected');
     for (let i = 0; i < bytes.length; i += 20) {
       const chunk = bytes.slice(i, i + 20);
       if (t.properties.writeWithoutResponse && t.writeValueWithoutResponse) await t.writeValueWithoutResponse(chunk);
@@ -815,7 +857,7 @@ class BleLink {
       else await t.writeValue(chunk);
     }
   }
-  close() { try { if (this.dev && this.dev.gatt.connected) this.dev.gatt.disconnect(); } catch (e) {} }
+  close() { this.tx = null; try { if (this.dev && this.dev.gatt.connected) this.dev.gatt.disconnect(); } catch (e) {} }
 }
 
 // A simulated CVT car (roughly an Outback) that answers like an adapter, with the same delays.
@@ -834,8 +876,9 @@ class SimCar {
   }
 }
 class SimLink {
-  constructor(car, pedal) { this.car = car; this.pedal = pedal; this.onData = null; this.onClose = null; this.name = 'simulated CVT car'; }
+  constructor(car, pedal) { this.car = car; this.pedal = pedal; this.onData = null; this.onClose = null; this.name = 'simulated CVT car'; this.connected = true; }
   async connect() {}
+  async open() {}
   async write(str) {
     const cmd = str.trim().toUpperCase().replace(/\s+/g, '');
     const reply = this.answer(cmd);
@@ -895,27 +938,85 @@ function obdBytes(txt, pid) {
 }
 
 class Elm {
-  constructor(link) { this.link = link; this.buf = ''; this.wait = null; this.suffix = '1'; this.pedalPid = '49'; this.multi = false; link.onData = s => this.feed(s); }
+  constructor(link) {
+    this.link = link; this.buf = ''; this.wait = null; this.busy = false; this.idlers = [];
+    this.suffix = '1'; this.pedalPid = '49'; this.multi = false; this.proto = '';
+    this.onLate = null; this.late = 0; this.lost = 0; this.grace = 0; this.settle = false;
+    link.onData = s => this.feed(s);
+  }
+  // The adapter ends every reply with ">", meaning it is ready for the next command.
   feed(s) {
     this.buf += s;
-    const i = this.buf.indexOf('>');
-    if (i >= 0 && this.wait) { const txt = this.buf.slice(0, i), w = this.wait; this.buf = this.buf.slice(i + 1); this.wait = null; clearTimeout(w.to); w.ok(txt); }
+    let i;
+    while ((i = this.buf.indexOf('>')) >= 0) {
+      const txt = this.buf.slice(0, i);
+      this.buf = this.buf.slice(i + 1);
+      this.busy = false;
+      if (/STOPPED|^\s*\?\s*$/.test(txt)) this.settle = true;   // an interrupt: a stray reply may follow
+      if (this.wait) { const w = this.wait; this.wait = null; clearTimeout(w.to); w.ok(txt); }
+      else if (txt.trim()) { this.late++; if (this.onLate) this.onLate(txt); }   // a reply to a request we gave up on: drop it
+      const f = this.idlers; this.idlers = []; f.forEach(g => g());
+    }
+    // a whole reply arrived but its ">" didn't: after a short wait, treat the reply as finished
+    clearTimeout(this.grace);
+    if (this.wait && /\r\s*$/.test(this.buf) && this.buf.trim())
+      this.grace = setTimeout(() => { if (this.wait && /\r\s*$/.test(this.buf) && this.buf.trim()) { this.lost++; this.feed('>'); } }, 300);
   }
-  cmd(c, ms) {
-    return new Promise((ok, no) => {
-      this.buf = '';
-      this.wait = { ok, to: setTimeout(() => { this.wait = null; this.buf = ''; no(new Error('no reply to ' + c)); }, ms || 1500) };
-      this.link.write(c + '\r').catch(e => { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } no(e); });
+  reset() { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } clearTimeout(this.grace); this.buf = ''; this.busy = false; this.idlers = []; this.settle = false; }
+  idle(ms) {
+    if (!this.busy) return Promise.resolve(true);
+    return new Promise(r => {
+      const g = () => { clearTimeout(t); r(true); };
+      const t = setTimeout(() => { this.idlers = this.idlers.filter(x => x !== g); r(false); }, ms);
+      this.idlers.push(g);
     });
   }
-  async init(log) {
-    for (const [c, ms] of [['ATZ', 3000], ['ATE0'], ['ATL0'], ['ATS0'], ['ATH0'], ['ATAT1'], ['ATSP0']]) {
-      log('Setting up the adapter (' + c + ')');
+  // After a request times out the adapter may still be working on it. Anything sent now would interrupt it and
+  // throw the replies out of step, so wait for its ">" first. If that never comes, a bare return gets one: it
+  // interrupts a stuck request, or repeats the last one if the ">" was simply lost.
+  async sync() {
+    if (await this.idle(600)) return true;
+    this.buf = '';
+    try { await this.link.write('\r'); } catch (e) { return false; }
+    if (await this.idle(1200)) return true;
+    return false;
+  }
+  async cmd(c, ms) {
+    if (this.busy && !(await this.sync())) throw new Error('the adapter stopped answering');
+    if (this.settle) { this.settle = false; await sleep(150); }   // let any stray reply after an interrupt arrive and be dropped
+    return new Promise((ok, no) => {
+      clearTimeout(this.grace);
+      this.buf = '';
+      this.busy = true;
+      this.wait = { ok, to: setTimeout(() => { this.wait = null; no(new Error('no reply to ' + c)); }, ms || 1500) };
+      this.link.write(c + '\r').catch(e => { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } this.busy = false; no(e); });
+    });
+  }
+  config() { return { proto: this.proto, suffix: this.suffix, pedalPid: this.pedalPid, multi: this.multi }; }
+  // known: what this adapter and car did last time (protocol, fast replies, pedal, two readings per request), so
+  // setting up again after a dropout takes about a second instead of a full search.
+  async init(log, known) {
+    log = log || (() => {});
+    this.reset();
+    const proto = known && /^[1-9A-C]$/.test(known.proto || '') ? known.proto : '';
+    // "SPA6" means try protocol 6 first, then search if that fails
+    log('Setting up the adapter');
+    for (const [c, ms] of [['ATZ', known ? 2500 : 3000], ['ATE0'], ['ATL0'], ['ATS0'], ['ATH0'], ['ATAT1'], [proto ? 'ATSPA' + proto : 'ATSP0']]) {
       try { await this.cmd(c, ms); } catch (e) { if (c === 'ATZ') throw new Error('The adapter is not answering.'); }
     }
     log('Finding the car’s protocol');
-    const r = await this.cmd('0100', 10000).catch(() => '');
+    let r = await this.cmd('0100', 10000).catch(() => '');
+    if (!obdBytes(r, '00') && proto) { await this.cmd('ATSP0').catch(() => ''); r = await this.cmd('0100', 10000).catch(() => ''); }
     if (!obdBytes(r, '00')) throw new Error('The adapter could not talk to the car. Is the ignition on?');
+    const dp = /A?([1-9A-C])\s*$/.exec(String(await this.cmd('ATDPN').catch(() => '')).trim().toUpperCase());
+    this.proto = dp ? dp[1] : '';
+    if (known && known.pedalPid) {
+      // same adapter as last time: one check instead of three probes
+      this.suffix = known.suffix || ''; this.pedalPid = known.pedalPid;
+      const m = obdMulti(await this.cmd('010C' + this.pedalPid + this.suffix, 1500).catch(() => ''));
+      if (m['0C']) { this.multi = !!m[this.pedalPid]; return; }
+      this.suffix = '1'; this.pedalPid = '49';
+    }
     // Ending a request with "1" tells the adapter to stop after one reply, which is much faster. Old clones reject it.
     const t = await this.cmd('010C1', 1500).catch(() => '');
     if (!obdBytes(t, '0C')) this.suffix = '';
@@ -930,28 +1031,53 @@ class Elm {
 
 // Polls what the sound follows most often: rpm when it follows the real engine, the pedal when it makes its own
 // revs from pedal and road speed. Where the car allows it, two readings come back from each request.
+// It never gives up by itself: when readings stop it hands over to onTrouble, which sets the link up again.
 class Poller {
-  constructor(elm, onSample, onError, prefer) { this.elm = elm; this.onSample = onSample; this.onError = onError; this.prefer = prefer || (() => 'rpm'); this.running = false; this.fails = 0; }
+  constructor(elm, onSample, onTrouble, prefer) {
+    this.elm = elm; this.onSample = onSample; this.onTrouble = onTrouble; this.prefer = prefer || (() => 'rpm');
+    this.running = false; this.lastOk = 0; this.rtAvg = 0; this.take();
+  }
   next(k) {
     const P = this.elm.pedalPid, rpm = this.prefer() === 'rpm';
     if (this.elm.multi) return k % 5 === 4 ? (rpm ? ['0D'] : ['0C']) : (rpm ? ['0C', P] : [P, '0D']);
     const seq = rpm ? ['0C', P, '0C', P, '0C', '0D'] : [P, '0D', P, '0D', P, '0C'];
     return [seq[k % seq.length]];
   }
+  // counts since the last call, for the connection log
+  take() { const s = this.st; this.st = { req: 0, ok: 0, slow: 0, to: 0, bad: 0, rt: 0, rtMax: 0, badTxt: '' }; return s; }
+  trouble(why) { this.running = false; if (this.onTrouble) this.onTrouble(why); }
   async run() {
-    let k = 0;
-    this.running = true;
+    let k = 0, fails = 0;
+    this.running = true; this.lastOk = performance.now();
     while (this.running) {
-      const pids = this.next(k++);
-      try {
-        const txt = await this.elm.cmd('01' + pids.join('') + this.elm.suffix, 1000);
-        const got = obdMulti(txt), t = performance.now(); let any = false;
-        for (const p of pids) if (got[p]) { any = true; this.onSample(p, got[p], t); }
-        if (any) this.fails = 0;
-        else if (++this.fails > 8) { this.running = false; this.onError(new Error('no readings from the car')); }
-      } catch (e) {
-        if (++this.fails > 8) { this.running = false; this.onError(e); }
+      const pids = this.next(k++), t0 = performance.now();
+      let txt = null;
+      this.st.req++;
+      try { txt = await this.elm.cmd('01' + pids.join('') + this.elm.suffix, 1400); }
+      catch (e) {
+        if (!this.running) return;
+        this.st.to++; fails++;
+        if (!this.elm.link.connected) return this.trouble('the Bluetooth link dropped');
       }
+      if (!this.running) return;
+      if (txt != null) {
+        const got = obdMulti(txt), t = performance.now();
+        let any = false;
+        for (const p of pids) if (got[p]) { any = true; this.onSample(p, got[p], t); }
+        if (any) {
+          const rt = t - t0;
+          fails = 0; this.lastOk = t; this.st.ok++; this.st.rt += rt; this.st.rtMax = Math.max(this.st.rtMax, rt); if (rt > 800) this.st.slow++;
+          this.rtAvg = this.rtAvg ? 0.85 * this.rtAvg + 0.15 * rt : rt;
+        } else {
+          fails++; this.st.bad++;
+          const s = txt.replace(/\s+/g, ' ').trim().slice(0, 40) || '(empty)';
+          this.st.badTxt = s;
+          // the adapter reset itself, or lost the car's protocol and is searching again: set it up from scratch
+          if (/SEARCHING|LV RESET|ELM32|UNABLE|BUS INIT|ERR/i.test(txt)) return this.trouble('the adapter lost the car (' + s + ')');
+        }
+      }
+      if (fails >= 2 && performance.now() - this.lastOk > 2500) return this.trouble('no readings for ' + ((performance.now() - this.lastOk) / 1000).toFixed(1) + ' s');
+      if (fails) await sleep(Math.min(250, 30 * fails));   // don't hammer a struggling adapter
     }
   }
   stop() { this.running = false; }
@@ -1235,6 +1361,7 @@ class Gearbox {
     { g: 'gear', id: 'consistency', label: 'Driver consistency', min: 0, max: 1, step: 0.05, def: 0.4, fmt: v => Math.round(v * 100) + ' %', hint: 'Low and no two shifts match: shift points, timing, how fast the foot goes down, the odd fumbled gate or a moment on the limiter.' },
     { g: 'gear', id: 'judder', label: 'Clutch judder', min: 0, max: 1, step: 0.05, def: 0.45, fmt: v => Math.round(v * 100) + ' %', hint: 'A glazed or oily clutch shudders as it bites, shaking the revs.' },
     { g: 'car', id: 'carMap', label: 'Engine speed comes from', def: 1, opts: [[0, 'The real engine'], [1, 'Virtual gears and road speed'], [2, 'The pedal, CVT-style']], hint: 'Virtual gears is how an EV would do it. CVT-style holds the revs where the pedal puts them while speed rises.' },
+    { g: 'car', id: 'carRemember', label: 'Adapter', def: 1, opts: [[1, 'Remember it'], [0, 'Ask each time']], hint: 'Remember it: Connect goes straight to the adapter you used last (where the browser can’t do that, the list shows only that adapter), and in Car mode Start audio connects it too. Either way, if the link drops it reconnects by itself.' },
     { g: 'car', id: 'lookahead', label: 'Lag compensation', min: 0, max: 250, step: 10, def: 80, fmt: v => v + ' ms', hint: 'Predicts rpm and speed ahead from their trend, to cover the adapter\u2019s polling delay.' },
     { g: 'car', id: 'spdVol', label: 'Louder with road speed', min: 0, max: 12, step: 0.5, def: 0, fmt: v => v ? '+' + v + ' dB at 60 mph' : 'off', hint: 'Turns the synth up as you go faster, like a car stereo does, so the car’s own road and wind noise doesn’t bury it. Idle stays where it is.' },
     { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: a steady part throttle. Holding the big pedal button overrides it with however far across you press; at zero, letting go brakes.' },
@@ -1451,6 +1578,7 @@ class Gearbox {
     showStatus();
   }
   $('power').addEventListener('click', async () => {
+    if (!(ctx && running) && mode === 'car' && !car.want && S.carRemember && savedAdapter()) carStart(false);
     try {
       if (ctx && running) { mediaOff(); await ctx.suspend(); running = false; }
       else { await startAudio(); running = true; }
@@ -1503,11 +1631,54 @@ class Gearbox {
   });
 
   // ---- Car link ---------------------------------------------------------------
-  const car = { link: null, elm: null, poller: null, sim: null, live: false, rpm: 0, rpmT: 0, rpmV: 0, kmh: 0, kmhT: 0, kmhV: 0,
-    ped: 0, pmin: 18, pmax: 0, n: 0, nT: 0, rate: 0, vgear: 1, vshift: 0, vhold: 0, vrpm: 950, lock: null };
+  const car = { link: null, elm: null, poller: null, sim: null, live: false, want: false, recovering: false, tries: 0, drops: 0,
+    rpm: 0, rpmT: 0, rpmV: 0, kmh: 0, kmhT: 0, kmhV: 0, lastOk: 0, stale: 0, ped: 0, pmin: 18, pmax: 0, n: 0, nT: 0, rate: 0,
+    vgear: 1, vshift: 0, vhold: 0, vrpm: 950, lock: null, known: null, fullList: false, logT: 0, hT: 0, health: null, stamps: [], gaps: [], t0: 0 };
   const carStatus = t => { $('carStatus').textContent = t; };
+
+  // ---- Connection log: kept in this browser across visits, so a bad drive can be looked at afterwards.
+  const CARLOG = 'ls-exhaust-synth-carlog';
+  let carLines = [], logSave = 0;
+  try { carLines = JSON.parse(localStorage.getItem(CARLOG) || '[]') || []; } catch (e) { carLines = []; }
+  function showLog() { const ta = $('carLog'); ta.value = carLines.join('\n'); ta.scrollTop = ta.scrollHeight; }
+  function carLog(msg) {
+    carLines.push(new Date().toTimeString().slice(0, 8) + '  ' + msg);
+    if (carLines.length > 500) carLines.splice(0, carLines.length - 500);
+    if (!logSave) logSave = setTimeout(() => { logSave = 0; try { localStorage.setItem(CARLOG, JSON.stringify(carLines)); } catch (e) {} }, 1000);
+    if ($('carLogBox').open) showLog();
+  }
+  const short = s => String(s).replace(/\s+/g, ' ').trim().slice(0, 50);
+  function browserName() {
+    const ua = navigator.userAgent, ios = /OS (\d+)_(\d+)/.exec(ua);
+    const b = /Bluefy/i.test(ua) ? 'Bluefy' : IOS ? 'Safari (beacio)' : /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : 'browser';
+    return b + (IOS && ios ? ' on iOS ' + ios[1] + '.' + ios[2] : '') + (navigator.bluetooth && navigator.bluetooth.getDevices ? ', can reconnect without the list' : '');
+  }
+
+  // ---- The adapter used last, so the next connect goes straight to it.
+  const ADAPTER = 'ls-exhaust-synth-adapter';
+  const savedAdapter = () => { try { return JSON.parse(localStorage.getItem(ADAPTER) || 'null'); } catch (e) { return null; } };
+  function showAdapter() {
+    const a = S.carRemember ? savedAdapter() : null;
+    $('carConnect').textContent = car.want && !car.sim ? 'Disconnect' : a && !car.fullList ? 'Connect ' + a.name : 'Connect adapter';
+  }
+  function rememberAdapter() {
+    if (!S.carRemember || car.sim || !car.link || !car.elm) return;
+    const d = car.link.dev, o = Object.assign({ id: d && d.id, name: car.link.name }, car.elm.config());
+    try { localStorage.setItem(ADAPTER, JSON.stringify(o)); } catch (e) {}
+    if (d && navigator.bluetooth && navigator.bluetooth.getDevices) car.known = d;
+  }
+  function forgetAdapter() { try { localStorage.removeItem(ADAPTER); } catch (e) {} car.known = null; car.fullList = false; showAdapter(); }
+  // Browsers that keep permission between visits hand the adapter back without the list. Others show a list of one.
+  async function findKnown() {
+    const a = savedAdapter();
+    if (!a || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+    try { const ds = await navigator.bluetooth.getDevices(); car.known = ds.find(d => d.id === a.id) || ds.find(d => d.name === a.name) || null; } catch (e) {}
+  }
+
   function carSample(pid, b, t) {
     car.n++;
+    if (t - car.lastOk > 1000 && car.lastOk > car.t0) car.gaps.push(t);   // a gap long enough to hear
+    car.lastOk = t; car.stamps.push(t);
     if (pid === '0C' && b.length >= 2) {
       const r = (b[0] * 256 + b[1]) / 4, dt = (t - car.rpmT) / 1000;
       if (car.rpmT && dt > 0.01 && dt < 0.6) car.rpmV = 0.5 * car.rpmV + 0.5 * Math.max(-8000, Math.min(8000, (r - car.rpm) / dt));
@@ -1524,34 +1695,131 @@ class Gearbox {
     }
   }
   function carStop() {
+    car.want = false;
     if (car.poller) car.poller.stop();
-    if (car.link) car.link.close();
-    Object.assign(car, { link: null, elm: null, poller: null, live: false, rpmT: 0, kmhT: 0, rpmV: 0, kmhV: 0, pmin: 18, pmax: 0, ped: 0 });
+    if (car.link) { car.link.onClose = null; car.link.close(); }
+    Object.assign(car, { link: null, elm: null, poller: null, live: false, recovering: false, tries: 0, rpmT: 0, kmhT: 0, rpmV: 0, kmhV: 0, pmin: 18, pmax: 0, ped: 0, stale: 0 });
     try { if (car.lock) car.lock.release(); } catch (e) {} car.lock = null;
-    $('carConnect').textContent = 'Connect adapter'; $('carSim').textContent = 'Simulated car';
+    showAdapter(); $('carSim').textContent = 'Simulated car';
+  }
+  async function keepAwake() { try { if (navigator.wakeLock && !car.lock && car.want) car.lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+  function startPoll() {
+    car.poller = new Poller(car.elm, carSample, why => carRecover(why), () => (S.carMap === 0 ? 'rpm' : 'pedal'));
+    car.lastOk = car.t0 = performance.now(); car.n = 0; car.nT = performance.now(); car.logT = performance.now(); car.stamps = [];
+    car.poller.run();
+    car.live = true;
   }
   async function carStart(simulated) {
     carStop();
+    // must reach requestDevice without waiting on anything, or the browser no longer counts it as part of the tap
+    const a = !simulated && S.carRemember ? savedAdapter() : null, dev = a && !car.fullList ? car.known : null;
     const link = simulated ? new SimLink(car.sim = new SimCar(), () => (pedal ? pedalAmt : S.simPedal / 100)) : new BleLink();
-    car.link = link;
+    car.link = link; car.want = true; car.drops = 0;
+    if (!simulated) $('carConnect').textContent = 'Disconnect';
+    const say = t => { carStatus(t); if (!simulated) carLog(t); };
     try {
-      carStatus(simulated ? 'Starting the simulated car.' : 'Choose your adapter in the Bluetooth list.');
-      await link.connect(carStatus);
-      link.onClose = () => { carStop(); carStatus('The adapter disconnected.'); };
+      if (!simulated) carLog('—— Connecting. ' + browserName() + ' ——');
+      carStatus(simulated ? 'Starting the simulated car.' : dev ? 'Connecting to ' + a.name + '.' : a && !car.fullList ? 'Choose ' + a.name + ' in the Bluetooth list.' : 'Choose your adapter in the Bluetooth list.');
+      const pending = link.connect(say, { device: dev, name: a && !car.fullList ? a.name : '' });
+      await pending;
+      if (car.link !== link) return;
+      car.fullList = false;
+      link.onClose = () => carRecover('the Bluetooth link dropped');
       const elm = new Elm(link); car.elm = elm;
-      await elm.init(carStatus);
-      car.poller = new Poller(elm, carSample, e => { carStop(); carStatus('Lost contact with the adapter: ' + e.message); }, () => (S.carMap === 0 ? 'rpm' : 'pedal'));
-      car.poller.run();
-      car.live = true; car.n = 0; car.nT = performance.now();
+      elm.onLate = txt => carLog('Late reply dropped: ' + short(txt));
+      await elm.init(say, a && a.name === link.name ? a : null);
+      if (car.link !== link) return;
+      if (!simulated) carLog('Ready: protocol ' + (elm.proto || '?') + ', pedal from PID ' + elm.pedalPid + (elm.multi ? ', two readings per request' : ', one reading per request') + (elm.suffix ? '' : ', no fast-reply option'));
       car.vgear = 1; car.vshift = 0; car.vhold = 0; car.vrpm = S.idle;
-      carStatus('Connected to ' + link.name + '. Pedal from ' + (elm.pedalPid === '49' ? 'the accelerator pedal sensor' : 'throttle position, as the car does not report the pedal') + '.' + (elm.multi ? ' The car answers two readings per request, so updates come twice as often.' : ''));
+      startPoll();
+      rememberAdapter();
+      carStatus('Connected to ' + link.name + '. Pedal from ' + (elm.pedalPid === '49' ? 'the accelerator pedal sensor' : 'throttle position, as the car does not report the pedal') + '.' + (elm.multi ? ' The car answers two readings per request, so updates come twice as often.' : '') + (simulated ? '' : ' If the link drops, it reconnects by itself.'));
       $(simulated ? 'carSim' : 'carConnect').textContent = 'Disconnect';
-      try { if (navigator.wakeLock) car.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+      keepAwake();
     } catch (e) {
+      if (car.link !== link) return;
+      const msg = e && e.message ? e.message : 'Could not connect (' + errText(e) + ').';
+      if (!simulated) carLog('Connect failed: ' + msg);
       carStop();
-      carStatus(e && e.message ? e.message : 'Could not connect (' + errText(e) + ').');
+      if (dev) car.known = null;                             // couldn't reach it that way: use the list next time
+      if (e && e.cancelled && a) car.fullList = true;        // not in the one-adapter list: show everything next time
+      showAdapter();
+      carStatus(msg + (e && e.cancelled && a ? ' If ' + a.name + ' wasn’t in the list, tap Connect adapter to see every device.' : ''));
     }
   }
+  // Readings stopped or the link dropped: keep trying until it's back or you tap Disconnect.
+  async function carRecover(why) {
+    if (!car.want || car.recovering || car.sim || !car.link || !car.elm) return;
+    const link = car.link, elm = car.elm, t0 = performance.now();
+    car.recovering = true; car.drops++;
+    if (car.poller) car.poller.stop();
+    carLog('Trouble: ' + why + '. Reconnecting.');
+    const here = () => car.want && car.link === link;
+    for (let i = 1; here(); i++) {
+      car.tries = i;
+      try {
+        if (i > 1 && link.connected) {                        // setting up again didn't help: restart the Bluetooth link too
+          carLog('Restarting the Bluetooth link');
+          link.onClose = null; link.close(); await sleep(400);
+          link.onClose = () => carRecover('the Bluetooth link dropped');
+        }
+        const say = t => { carLog(t); carStatus(t + (i > 1 ? ' (attempt ' + i + ')' : '') + '.'); };
+        if (!link.connected) await link.open(say);
+        if (!here()) break;
+        await elm.init(say, elm.config());
+        if (!here()) break;
+        startPoll();
+        const s = ((performance.now() - t0) / 1000).toFixed(1);
+        carLog('Back after ' + s + ' s' + (i > 1 ? ' (try ' + i + ')' : '') + '.');
+        carStatus('Connected to ' + link.name + '. Reconnected after ' + s + ' s.');
+        break;
+      } catch (e) {
+        carLog('Try ' + i + ' failed: ' + errText(e));
+        if (here()) await sleep(Math.min(4000, 500 * i));
+      }
+    }
+    car.recovering = false; car.tries = 0;
+  }
+  // How the link is doing, for the panel, the dark screen and the jump bar.
+  function carHealth(now) {
+    if (!car.want) return null;
+    while (car.stamps.length && now - car.stamps[0] > 2000) car.stamps.shift();
+    const span = Math.min(2, (now - car.t0) / 1000), rate = span > 0.5 ? car.stamps.length / span : 0;
+    car.rate = rate;
+    if (car.recovering) return { lv: 'bad', txt: (car.link && !car.link.connected ? 'Adapter dropped out. Reconnecting' : 'Adapter stopped answering. Setting it up again') + (car.tries > 1 ? ', try ' + car.tries : '') + '. The sound eases to idle until it’s back.', short: 'reconnecting' };
+    if (!car.live) return null;
+    const age = (now - car.lastOk) / 1000, rt = car.poller ? car.poller.rtAvg : 0;
+    while (car.gaps.length && now - car.gaps[0] > 15000) car.gaps.shift();
+    if (age > 1.2) return { lv: 'bad', txt: 'No readings for ' + age.toFixed(1) + ' s.' + (age > 2 ? ' The sound is easing to idle until they return.' : ''), short: 'no readings' };
+    const tail = (span >= 1 ? ' ' + rate.toFixed(1) + ' readings a second' + (rt ? ', replies in ' + Math.round(rt) + ' ms' : '') + '.' : '') + (car.drops ? ' Dropouts this drive: ' + car.drops + '.' : '');
+    if (car.gaps.length) return { lv: 'slow', txt: 'Link patchy: ' + car.gaps.length + (car.gaps.length > 1 ? ' gaps' : ' gap') + ' of over a second in the last 15 s.' + tail, short: 'link patchy' };
+    if (span > 1.5 && (rate < 4 || rt > 250)) return { lv: 'slow', txt: 'Link slow:' + tail + ' The sound will lag.', short: 'link slow' };
+    return { lv: 'good', txt: 'Link good' + (tail ? ':' + tail : '.'), short: '' };
+  }
+  function showHealth(now) {
+    const h = carHealth(now), lv = h ? h.lv : '';
+    const el = $('carHealth');
+    el.hidden = !h; if (h && el.textContent !== h.txt) el.textContent = h.txt;
+    el.dataset.lv = lv; $('jumpCar').dataset.lv = lv; $('dark').dataset.lv = lv;
+    car.health = h;
+    // a summary line in the log every 20 s while connected
+    if (car.live && !car.recovering && car.poller && now - car.logT > 20000) {
+      const s = car.poller.take(), secs = (now - car.logT) / 1000;
+      car.logT = now;
+      if (!car.sim) carLog(Math.round(secs) + ' s: ' + s.req + ' asked, ' + s.ok + ' answered' + (s.slow ? ' (' + s.slow + ' over 0.8 s)' : '') + ', ' + s.to + ' timed out, ' + s.bad + ' bad' + (s.bad ? ' (last: ' + s.badTxt + ')' : '') + '; replies average ' + (s.ok ? Math.round(s.rt / s.ok) : 0) + ' ms, slowest ' + Math.round(s.rtMax) + ' ms' + (car.elm && car.elm.late ? '; ' + car.elm.late + ' late so far' : '') + (car.elm && car.elm.lost ? '; ' + car.elm.lost + ' lost prompts so far' : '') + '.');
+    }
+  }
+  // A page in the background is paused by the phone, which is the usual reason for a gap in readings.
+  let hidAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (!car.want || car.sim) return;
+    if (document.hidden) { hidAt = performance.now(); carLog('Page went to the background (screen locked, or another app in front).'); car.lock = null; }
+    else {
+      carLog('Page back after ' + ((performance.now() - hidAt) / 1000).toFixed(1) + ' s.');
+      keepAwake();
+      if (car.link && !car.link.connected) carRecover('the link dropped while the page was in the background');
+    }
+  });
   // A black screen while driving: the page has to stay on screen to keep the adapter and audio alive, and black
   // pixels cost an OLED phone almost nothing, so it runs cooler. Drawing the spectrogram stops too.
   let darkOn = false, darkT = 0;
@@ -1578,8 +1846,18 @@ class Gearbox {
   addEventListener('scroll', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); }, { passive: true });
   addEventListener('resize', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); });
   $('dark').addEventListener('click', () => setDark(false));
-  $('carConnect').addEventListener('click', () => { if (car.live && !car.sim) carStop(); else { car.sim = null; carStart(false); } });
-  $('carSim').addEventListener('click', () => { if (car.live && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
+  $('carConnect').addEventListener('click', () => { if (car.want && !car.sim) { carStop(); carLog('Disconnected.'); carStatus('Not connected.'); } else { car.sim = null; carStart(false); } });
+  $('carSim').addEventListener('click', () => { if (car.want && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
+  $('carLogBox').addEventListener('toggle', () => { if ($('carLogBox').open) showLog(); });
+  $('carLogCopy').addEventListener('click', async () => {
+    const ta = $('carLog'); showLog();
+    try { await navigator.clipboard.writeText(ta.value); $('carLogCopy').textContent = 'Copied'; }
+    catch (e) { ta.focus(); ta.select(); $('carLogCopy').textContent = 'Selected: copy it from the menu'; }
+    setTimeout(() => { $('carLogCopy').textContent = 'Copy log'; }, 2500);
+  });
+  $('carLogClear').addEventListener('click', () => { carLines = []; try { localStorage.removeItem(CARLOG); } catch (e) {} showLog(); });
+  $('c-carRemember').addEventListener('change', () => { if (!S.carRemember) forgetAdapter(); else showAdapter(); });
+  showAdapter(); findKnown();
   // Engine speed and load for the synth, from the car's numbers.
   const VG = [45, 75, 105, 140, 175, 215];          // virtual gears: road speed (km/h) at the limiter in each gear
   function carTargets(dt) {
@@ -1651,6 +1929,7 @@ class Gearbox {
     car: 'Engine speed and load come from a car. With the simulated car, hold the pedal to floor it or use the pedal slider below.'
   };
   function setMode(m) {
+    try { localStorage.setItem('ls-exhaust-synth-mode', m); } catch (e) {}
     if (m !== 'car' && master && spdG !== 1) { spdG = 1; master.gain.setTargetAtTime(S.volume * S.volume * 3, ctx.currentTime, 0.3); }
     mode = m;
     $('modeDrive').setAttribute('aria-pressed', m === 'drive');
@@ -1772,7 +2051,12 @@ class Gearbox {
       if (car.live) { const c = carTargets(dt); rpm = c.rpm; load = c.load; carGear = c.gear; }   // no synthetic road noise: the car makes its own
       else { rpm = S.idle; load = 0; carGear = '\u2013'; }
       const now = performance.now();
-      if (now - car.nT > 1000) { car.rate = car.n * 1000 / (now - car.nT); car.n = 0; car.nT = now; }
+      // Readings missing: hold the last ones for 2 s (most gaps are shorter), then ease towards idle rather than
+      // droning on one note. When they come back the sound returns quickly.
+      const gone = car.want && (car.recovering || (car.live && now - car.lastOk > 2000)) ? 1 : 0;
+      car.stale += (gone - car.stale) * Math.min(1, dt / (gone ? 1.5 : 0.25));
+      if (car.live && car.stale > 0.002) { rpm += (S.idle - rpm) * car.stale; load *= 1 - car.stale; }
+      if (now - car.hT > 250) { car.hT = now; showHealth(now); }
       $('cRpm').textContent = car.live ? Math.round(car.rpm) : '\u2013';
       $('cSpd').textContent = car.live ? Math.round(car.kmh / 1.609) : '\u2013';
       $('cPed').textContent = car.live ? Math.round(car.ped * 100) : '\u2013';
@@ -1789,7 +2073,7 @@ class Gearbox {
     $('gBoost').textContent = (bst * 14.5).toFixed(1);
     $('gFire').textContent = Math.round(rpm * ENGINES[S.engine].nc / 120);
     $('gLobe').textContent = Math.round(rpm * effRatio() / 60 * S.lobes);
-    if (darkOn && now - darkT > 250) { darkT = now; $('dkRpm').textContent = Math.round(rpm / 10) * 10; $('dkSub').textContent = (mode === 'car' ? (car.live ? Math.round(car.kmh / 1.609) + ' mph' : 'adapter not connected') : mode) + (ctx && running && ctx.state === 'running' ? '' : ' · audio stopped, tap to fix'); }
+    if (darkOn && now - darkT > 250) { darkT = now; $('dkRpm').textContent = Math.round(rpm / 10) * 10; $('dkSub').textContent = (mode === 'car' ? (car.health && car.health.short ? car.health.short.toUpperCase() + ' · ' : '') + (car.live ? Math.round(car.kmh / 1.609) + ' mph' : car.want ? 'connecting' : 'adapter not connected') : mode) + (ctx && running && ctx.state === 'running' ? '' : ' · audio stopped, tap to fix'); }
     drawSpec();
     requestAnimationFrame(frame);
   }
@@ -1810,7 +2094,7 @@ class Gearbox {
     apply();
     btn.textContent = n ? 'Loaded ' + n + ' settings' : 'Nothing to load'; setTimeout(() => { btn.textContent = 'Load settings'; }, 2500);
   });
-  setMode('drive');
+  { let m0 = 'drive'; try { m0 = localStorage.getItem('ls-exhaust-synth-mode') || 'drive'; } catch (e) {} setMode(['drive', 'rev', 'manual', 'car'].includes(m0) ? m0 : 'drive'); }
   setEngine(S.engine, Object.keys(saved).length === 0);   // first visit: start from the engine's reference preset
   setView(S.view);
   requestAnimationFrame(frame);
