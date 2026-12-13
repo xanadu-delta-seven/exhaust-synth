@@ -265,12 +265,15 @@ class EngineDSP {
       // blower (same model as the whine synth)
       ratio: 2.79, lobes: 4, rolloff: 2.0, asym: 1, fund: 1, mismatch: 0.35, gearTeeth: 29, gear: 0.05,
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2, wFloor: 0.04,
+      // what made a real Hellcat recording sound alive (Sonniss engine-bay mic): each harmonic drifting on its own,
+      // slow pitch wander, short echoes the harmonics sweep through, and the broadband rush of air under boost
+      shimmer: 1, wander: 1, refl: 0.6, rush: 1,
       // one-shot drivetrain sounds: bump the counter to fire
       clunkN: 0, clunkAmp: 0, grindN: 0, grindAmp: 0, grindHz: 600,
       // slow analog drift in the engine: 0 is a machine, 1 is a tired old carburettor engine
       unsteady: 0.5
     };
-    this.rpmS = 950; this.rpmNow = 950; this.load = 0; this.spd = 0; this.cyc = 0; this.seed = 0x5EED1234;
+    this.rpmS = 950; this.rpmNow = 950; this.load = 0; this.wLd = 0; this.spd = 0; this.cyc = 0; this.seed = 0x5EED1234;
     // Engine table: firing angle (fraction of the 720-degree cycle), exhaust side and extra runner length per cylinder.
     this.engType = -1; this.nc = 8; this.turbo = 0; this.cHot = 600; this.sideAmp = [1, 1];
     this.ang = new Float64Array(8); this.side = new Int8Array(8); this.dlen = new Float64Array(8); this.dpat = new Float64Array(8);
@@ -313,6 +316,9 @@ class EngineDSP {
     // blower state
     this.sh = 0; this.drift = 0; this.svL = 0; this.svB = 0; this.K = 24;
     this.amps = new Float64Array(this.K + 1); this.ampT = new Float64Array(this.K + 1); this.gA1 = 0; this.gA2 = 0;
+    this.shR = new Float64Array(this.K + 1); this.shA = new Float64Array(this.K + 1).fill(1); this.shB = new Float64Array(this.K + 1).fill(1);
+    this.wnR = 0; this.wnA = 0; this.wnB = 0; this.pk0 = 0; this.pk1 = 0; this.pk2 = 0; this.rLP = 0; this.rLP2 = 0; this.rHP = 0;
+    this.rfB = new Float32Array(1024); this.rfI = 0;
   }
   set(o) {
     for (const k in o) { const v = +o[k]; if (k in this.p && isFinite(v)) this.p[k] = v; }
@@ -528,6 +534,20 @@ class EngineDSP {
     const gT1 = Math.min(1, Math.max(0, (nyq - T * shaft0) / fade)), gT2 = Math.min(1, Math.max(0, (nyq - 2 * T * shaft0) / fade));
     const rn0 = Math.min(1.2, shaft0 * 60 / 16000);
     const svF = 2 * Math.sin(Math.PI * (1200 + 2600 * rn0) / sr), svQ = 1.25, kA = 1 - Math.exp(-1 / (0.01 * sr)), kD = TAU * 4 / sr;
+    const kW = 1 - Math.exp(-1 / (0.1 * sr));   // the whine follows the throttle about 0.1 s behind, as the bypass valve moves
+    // Timbre drift: each harmonic wanders on its own (a slow random walk in dB), about 1 dB for the base tone and 3 dB
+    // from the 3rd up, as measured; values are set per block and slid across it so nothing clicks.
+    const shR = this.shR, shA = this.shA, shB = this.shB, aS = n / sr / 0.07, bS = Math.sqrt(6 * aS);
+    for (let k = 1; k <= K; k++) {
+      shA[k] = shB[k]; shR[k] += -shR[k] * aS + bS * this.rnd();
+      shB[k] = Math.pow(10, p.shimmer * (k === 1 ? 1.4 : k === 2 ? 2.6 : 4.3) * shR[k] / 20);
+    }
+    // Pitch wander: about 0.6 % at 1, wandering a few times a second
+    { const aW = n / sr / 0.05; this.wnA = this.wnB; this.wnR += -this.wnR * aW + Math.sqrt(6 * aW) * this.rnd(); this.wnB = this.wnR * 0.009 * p.wander; }
+    // Reflections: three short echoes (about 1.3, 2.3 and 3.7 ms), fixed in pitch, so the rising whine's harmonics swell and fade through them
+    const rs = sr / 48000, rd1 = Math.round(62 * rs), rd2 = Math.round(110 * rs), rd3 = Math.round(178 * rs);
+    const rg1 = 0.3 * p.refl, rg2 = 0.34 * p.refl, rg3 = 0.22 * p.refl, rgN = 1 / Math.sqrt(1 + rg1 * rg1 + rg2 * rg2 + rg3 * rg3);
+    const kRL = 1 - Math.exp(-TAU * 6000 / sr), kRH = 1 - Math.exp(-TAU * 300 / sr);
     const exG = p.exhaust * (view ? 1.65 : 0.9), whG = view ? 0.35 : 1, inG = view ? p.inOut : 1, mcG = view ? 1 : 0.35;
 
     for (let i = 0; i < n; i++) {
@@ -716,11 +736,17 @@ class EngineDSP {
 
       // ---- blower whine (ported unchanged from the whine synth, minus its engine bed)
       this.gA1 += (gT1 - this.gA1) * kA; this.gA2 += (gT2 - this.gA2) * kA;
-      const c2 = TAU * cyc;
-      const fire = Math.sin(nc * c2) + 0.3 * Math.sin(0.5 * nc * c2 + 1) + 0.2 * Math.sin(c2 + 2) + 0.15 * Math.sin(3 * c2 + 0.5);
+      // Engine-cycle wobble, measured on Hellcat recordings: the whine's loudness swings most once per engine cycle
+      // (half an engine order, ~11 %), then once per turn (~7 %); the firing-rate part is small (~4 %). Its pitch wavers
+      // about 1 % at the same rates. The old model put most of its wobble at the firing rate, which buzzed like a bee.
+      // Flutter 1 is the measured depth; it drifts a little from moment to moment, as a real engine's cycles do.
+      const c2 = TAU * cyc, wd = p.flutter * (1 + 0.3 * this.hunt);
+      const wobA = wd * (0.11 * Math.sin(c2 + 0.4) + 0.07 * Math.sin(2 * c2 + 2.3) + 0.027 * Math.sin(3 * c2 + 4) + 0.03 * Math.sin(4 * c2 + 1.2) + 0.037 * Math.sin(nc * c2 + 0.9));
+      const wobF = 0.009 * Math.sin(c2 + 1.7) + 0.006 * Math.sin(2 * c2 + 0.2) + 0.004 * Math.sin(3 * c2 + 2.9) + 0.005 * Math.sin(4 * c2 + 5.1) + 0.008 * Math.sin(nc * c2 + 3.3);
       this.drift += (this.rnd() * 0.12 - this.drift) * kD;
-      const speedRipple = p.flutter * Math.min(0.03, 20 / rpm) * fire * (0.3 + 0.7 * ld);
-      const shaftHz = rpm / 60 * p.ratio * (1 + speedRipple + this.drift);
+      const speedRipple = wd * wobF * Math.min(1.6, 2400 / rpm);   // crank speed ripple shrinks as revs rise
+      const fi = i / n, wn = this.wnA + (this.wnB - this.wnA) * fi;
+      const shaftHz = rpm / 60 * p.ratio * (1 + speedRipple + this.drift + wn);
       let sh = this.sh + shaftHz / sr; sh -= Math.floor(sh); this.sh = sh;
       const s = TAU * sh;
       const wob = 0.62 * Math.sin(s + 0.3) + 0.41 * Math.sin(2 * s + 1.9) + 0.27 * Math.sin(3 * s + 4.1) + 0.18 * Math.sin(4 * s + 2.6);
@@ -729,19 +755,31 @@ class EngineDSP {
       let wv = 0;
       for (let k = 1; k <= K; k++) {
         const a = amps[k] + (ampT[k] - amps[k]) * kA; amps[k] = a;
-        if (a > 1e-5) wv += a * Math.sin(k * ph + k * k * 0.37);
+        if (a > 1e-5) wv += a * (shA[k] + (shB[k] - shA[k]) * fi) * Math.sin(k * ph + k * k * 0.37);
       }
-      wv *= (1 + p.mismatch * 0.3 * wob) * (1 + p.flutter * 0.22 * fire * ld) * (1 + p.mismatch * 250 * this.drift);
+      wv *= (1 + p.mismatch * 0.3 * wob) * (1 + wobA) * (1 + p.mismatch * 250 * this.drift);
       const rn = Math.min(1.2, shaftHz * 60 / 16000);
       // wFloor: whine left with the throttle shut (gear-driven roots blowers sing at idle; a TVS mostly whines under boost)
-      const wa = (p.wFloor + (1 - p.wFloor) * Math.pow(ld, 1.3)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise);
+      this.wLd += (ld - this.wLd) * kW; const wl = this.wLd;
+      const wa = (p.wFloor + (1 - p.wFloor) * Math.pow(wl, 1.3)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise);
       const gs = T * s;
-      const g = (this.gA1 * Math.sin(gs) + 0.4 * this.gA2 * Math.sin(2 * gs + 1)) * (1 + 0.45 * wob) * p.gear * (0.3 + 0.7 * ld) * (0.2 + 0.8 * rn);
+      const g = (this.gA1 * Math.sin(gs) + 0.4 * this.gA2 * Math.sin(2 * gs + 1)) * (1 + 0.45 * wob) * p.gear * (0.3 + 0.7 * wl) * (0.2 + 0.8 * rn);
       this.svL += svF * this.svB;
       const hp = this.rnd() - this.svL - svQ * this.svB;
       this.svB += svF * hp;
-      const nzw = this.svB * (1 + 0.6 * Math.sin(2 * ph)) * p.noise * (0.35 + 0.65 * ld) * rn * Math.sqrt(rn);
-      outW[i] = (wv * wa * p.whine + g * 0.7 + nzw * 0.5) * 0.2 * whG;
+      const nzw = this.svB * (1 + 0.6 * Math.sin(2 * ph)) * p.noise * (0.35 + 0.65 * wl) * rn * Math.sqrt(rn);
+      // Air rush: broadband roar under boost, pink up to ~4 kHz and falling faster above, as measured; it rises
+      // much more with boost than the whine does. 1 puts it about 21 dB under the base tone at full throttle.
+      const wn0 = this.rnd();
+      this.pk0 = 0.99765 * this.pk0 + wn0 * 0.099046; this.pk1 = 0.963 * this.pk1 + wn0 * 0.2965164; this.pk2 = 0.57 * this.pk2 + wn0 * 1.0526913;
+      const pink = this.pk0 + this.pk1 + this.pk2 + wn0 * 0.1848;
+      this.rLP += (pink - this.rLP) * kRL; this.rLP2 += (this.rLP - this.rLP2) * kRL; this.rHP += (this.rLP2 - this.rHP) * kRH;
+      const rush = (this.rLP2 - this.rHP) * 0.126 * p.rush * (0.06 + 0.94 * Math.pow(wl, 1.5)) * Math.pow(Math.min(1.15, rpm / 6500), p.rise) * p.whine;
+      let ow = wv * wa * p.whine + g * 0.7 + nzw * 0.5 + rush;
+      const rfB = this.rfB, rI = this.rfI; rfB[rI] = ow;
+      if (p.refl > 0) ow = (ow + rg1 * rfB[(rI - rd1) & 1023] + rg2 * rfB[(rI - rd2) & 1023] + rg3 * rfB[(rI - rd3) & 1023]) * rgN;
+      this.rfI = (rI + 1) & 1023;
+      outW[i] = ow * 0.2 * whG;
     }
   }
 }
@@ -1328,17 +1366,21 @@ class Gearbox {
     { g: 'exhaust', id: 'crackle', label: 'Overrun crackle', min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2), hint: 'Pops after lift-off above 1,800 rpm.' },
     { g: 'blower', id: 'whine', label: 'Whine level', min: 0, max: 3, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'lobes', label: 'Lobes per rotor', min: 2, max: 5, step: 1, def: 4, fmt: v => v },
-    { g: 'blower', id: 'ratio', label: 'Drive ratio', min: 1, max: 5, step: 0.01, def: 2.79, fmt: v => v.toFixed(2) + ' : 1', hint: 'With lobes per rotor, sets the whine pitch: lobes × ratio whine cycles per crank turn. Modern twin-screw and TVS blowers sit around 7 to 11; the Interceptor replicas measure 32 to 43, which pairs as 5 lobes and a high ratio here.' },
+    { g: 'blower', id: 'ratio', label: 'Drive ratio', min: 1, max: 5, step: 0.01, def: 2.79, fmt: v => v.toFixed(2) + ' : 1', hint: 'With lobes per rotor, sets the whine pitch: lobes × ratio whine cycles per crank turn. Modern twin-screw and TVS blowers sit around 7 to 12 (a stock Hellcat measures 11.7, 5 lobes at 2.35); the Interceptor replicas measure 32 to 43, which pairs as 5 lobes and a high ratio here.' },
     { g: 'blower', id: 'pitch', label: 'Whine pitch offset', min: -12, max: 12, step: 0.1, def: 0, fmt: v => (v > 0 ? '+' : '') + v.toFixed(1) + ' st', hint: 'Shifts the blower tones without touching the engine. Presets reset it.' },
-    { g: 'blower', id: 'fund', label: 'Base tone level', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'fund', label: 'Base tone level', min: 0, max: 3, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'The lowest whine tone against its harmonics. Above 1 it stands further clear of them: a Hellcat’s twin-screw is mostly one clean tone, about 2.6 here.' },
     { g: 'blower', id: 'asym', label: 'Odd harmonics', min: 0, max: 1, step: 0.01, def: 1, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'bright', label: 'Brightness', min: 0, max: 1.4, step: 0.01, def: 0.58, fmt: v => v.toFixed(2), hint: 'How fast the whine harmonics fall away. Past 1 they barely fall at all, the bright singing comb of an exposed roots blower.' },
     { g: 'blower', id: 'mismatch', label: 'Lobe wobble', min: 0, max: 1, step: 0.01, def: 0.35, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'wFloor', label: 'Whine off throttle', min: 0, max: 1, step: 0.01, def: 0.04, fmt: v => Math.round(v * 100) + ' %', hint: 'How much whine is left with the throttle shut. A gear-timed roots blower sings even at idle; a TVS or twin-screw mostly whines under boost.' },
     { g: 'blower', id: 'rise', label: 'Whine rise with engine speed', min: 0, max: 4, step: 0.05, def: 2, fmt: v => v.toFixed(2) },
-    { g: 'blower', id: 'flutter', label: 'Firing flutter', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'flutter', label: 'Engine wobble', min: 0, max: 1.5, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'How much the engine’s pulses wobble the whine’s loudness and pitch, mostly once per engine cycle, which gives a slow warble rather than a buzz. 1 is what Hellcat recordings measure.' },
     { g: 'blower', id: 'gearTeeth', label: 'Gear or cog teeth', min: 16, max: 48, step: 1, def: 29, fmt: v => v },
     { g: 'blower', id: 'gear', label: 'Gear whine', min: 0, max: 1, step: 0.01, def: 0.05, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'shimmer', label: 'Timbre drift', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Each whine harmonic drifts up and down on its own, a few dB, several times a second, so the tone’s colour keeps moving the way a real blower’s does. 1 matches a Hellcat engine-bay recording; 0 is a frozen, synthetic tone.' },
+    { g: 'blower', id: 'wander', label: 'Pitch wander', min: 0, max: 3, step: 0.01, def: 1, fmt: v => (v * 0.6).toFixed(1) + ' %', hint: 'Slow random wander in the whine’s pitch, a few times a second. Real pulls measure 0.5 to 1.7 %.' },
+    { g: 'blower', id: 'refl', label: 'Reflections', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => v.toFixed(2), hint: 'Short echoes off the hood, firewall and cabin, 1 to 4 ms. They stay put while the whine climbs, so its harmonics swell and fade through them, much like the exhaust’s pipe ring.' },
+    { g: 'blower', id: 'rush', label: 'Air rush', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'The broad roar of air through the blower under boost. It rises far more with throttle than the whine does. 1 is about 21 dB under the base tone, as measured.' },
     { g: 'blower', id: 'noise', label: 'Air rush', min: 0, max: 1, step: 0.01, def: 0.3, fmt: v => v.toFixed(2) },
     { g: 'blower', id: 'size', label: 'Intake tract size', min: 0.6, max: 1.6, step: 0.01, def: 1, fmt: v => v.toFixed(2) + ' x' },
     { g: 'blower', id: 'reso', label: 'Intake resonance', min: 0, max: 1.5, step: 0.01, def: 0.4, fmt: v => v.toFixed(2) },
@@ -1401,6 +1443,8 @@ class Gearbox {
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
     'Interceptor 6-71, replica': { whine: 2.5, lobes: 5, ratio: 3.25, fund: 0.04, asym: 0.09, bright: 1.07, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.02, reso: 1.16, wFloor: 0.6, rise: 2, cabin: 0.5 },
     'Interceptor, film': { whine: 2.5, lobes: 5, ratio: 3.7, fund: 0.21, asym: 0.49, bright: 0.77, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.48, reso: 1.14, wFloor: 0.6, rise: 2, cabin: 0.5 },
+    'Hellcat 2.4 twin-screw': { whine: 1.2, lobes: 5, ratio: 2.35, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1 },
+    'Hellcat, smaller pulley': { whine: 1.2, lobes: 5, ratio: 3.11, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1 },
     'No blower': { whine: 0, gear: 0, noise: 0 }
   };
   for (const k in BLOWER) BLOWER[k] = Object.assign({ wFloor: 0.04, rise: 2 }, BLOWER[k]);
@@ -1455,7 +1499,7 @@ class Gearbox {
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
   const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'boom', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
-    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor'];
+    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor', 'shimmer', 'wander', 'refl', 'rush'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
     for (const k of DSP_KEYS) o[k] = S[k];

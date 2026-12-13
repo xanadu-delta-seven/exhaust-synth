@@ -6,7 +6,7 @@ A browser synthesizer for engine and exhaust sound. Nothing is sampled: every pu
 
 Two engines:
 
-- **Cross-plane V8:** a cammed LS with long-tube headers, or a '60s V8 on cast manifolds. An optional roots-type blower adds supercharger whine, with presets fitted to a GT500 TVS, a Mini R53 and the Mad Max Interceptor (a replica's real 6-71, and the film's dubbed whine).
+- **Cross-plane V8:** a cammed LS with long-tube headers, or a '60s V8 on cast manifolds. An optional blower adds supercharger whine, with presets fitted to a GT500 TVS, a Mini R53, the Mad Max Interceptor (a replica's real 6-71, and the film's dubbed whine) and a Hellcat's IHI twin-screw (stock, and with a smaller pulley). Measured on Hellcat recordings, the whine is mostly one clean tone, and the engine wobbles it mainly once per engine cycle, a slow warble; the firing-rate part is small. The model follows that rather than buzzing at the firing rate. A close-mic engine-bay recording (Sonniss) showed what else makes it sound alive: each harmonic drifting a few dB on its own, a slow pitch wander, short reflections the rising harmonics swell and fade through, and a broad rush of air under boost. Each has its own control (Timbre drift, Pitch wander, Reflections, Air rush).
 - **Subaru EJ (older STI):** unequal-length headers, which give it the boxer burble, plus the turbine's damping effect on the exhaust.
 
 You can listen from **behind the car** or **in the cabin**. Behind the car, you can stand centred, where the two banks blend into one smooth note, or next to one tailpipe, where you hear one bank's lumpier beat.
