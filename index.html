@@ -815,7 +815,8 @@ class BleLink {
   }
   get connected() { return !!(this.tx && this.dev && this.dev.gatt && this.dev.gatt.connected); }
   // Pick the adapter, then open the link. opt.device: one the browser already knows (no list needed).
-  // opt.name: show only that adapter in the list. Must start inside a tap, so nothing waits before requestDevice.
+  // Must start inside a tap, so nothing waits before requestDevice. Always the full list: a narrower request that
+  // a browser rejects can't be retried, because by then the browser no longer counts it as part of the tap.
   async connect(log, opt) {
     log = log || (() => {}); opt = opt || {};
     if (opt.device) this.dev = opt.device;
@@ -824,8 +825,7 @@ class BleLink {
       const pick = o => navigator.bluetooth.requestDevice(o);
       const blocked = e => e && (e.name === 'SecurityError' || e.name === 'NotAllowedError');
       const cancelled = () => { const x = new Error('No adapter chosen.'); x.cancelled = true; return x; };
-      const tries = opt.name ? [{ filters: [{ name: opt.name }], optionalServices: OBD_SERVICES }, { acceptAllDevices: true, optionalServices: OBD_SERVICES }, { acceptAllDevices: true }]
-        : [{ acceptAllDevices: true, optionalServices: OBD_SERVICES }, { acceptAllDevices: true }];   // some browsers choke on the service list
+      const tries = [{ acceptAllDevices: true, optionalServices: OBD_SERVICES }, { acceptAllDevices: true }];   // some browsers choke on the service list
       const errs = [];
       for (const o of tries) {
         try { this.dev = await pick(o); break; }
@@ -840,17 +840,18 @@ class BleLink {
     this.name = this.dev.name || 'adapter';
     this.dev.removeEventListener('gattserverdisconnected', this.gone);
     this.dev.addEventListener('gattserverdisconnected', this.gone);
-    await this.open(log);
+    // a remembered adapter gets one short try: if it isn't reachable, the list is the way back in
+    await this.open(log, opt.device ? 1 : 3, opt.device ? 6000 : 10000);
   }
   // Open (or reopen) the link to the chosen adapter and find its serial channel.
-  async open(log) {
-    log = log || (() => {});
+  async open(log, tries, ms) {
+    log = log || (() => {}); tries = tries || 3; ms = ms || 10000;
     this.tx = null;
     // Opening the link can fail the first time on phones, so try a few times before giving up.
     let gatt = null, last = null;
-    for (let i = 0; i < 3 && !gatt; i++) {
+    for (let i = 0; i < tries && !gatt; i++) {
       log('Opening a connection to ' + this.name + (i ? ' (try ' + (i + 1) + ')' : ''));
-      try { gatt = await within(this.dev.gatt.connect(), 10000, 'Connecting'); } catch (e) { last = e; await sleep(700); }
+      try { gatt = await within(this.dev.gatt.connect(), ms, 'Connecting'); } catch (e) { last = e; if (i < tries - 1) await sleep(700); }
     }
     if (!gatt) throw new Error('Found ' + this.name + ' but could not open a connection to it (' + errText(last) + '). Check the ignition is on, the adapter is not paired in the phone’s Bluetooth settings, and no other app is connected to it, then try again.');
     // Ask for each known serial service by name: more dependable across browsers than listing every service.
@@ -1403,7 +1404,7 @@ class Gearbox {
     { g: 'gear', id: 'consistency', label: 'Driver consistency', min: 0, max: 1, step: 0.05, def: 0.4, fmt: v => Math.round(v * 100) + ' %', hint: 'Low and no two shifts match: shift points, timing, how fast the foot goes down, the odd fumbled gate or a moment on the limiter.' },
     { g: 'gear', id: 'judder', label: 'Clutch judder', min: 0, max: 1, step: 0.05, def: 0.45, fmt: v => Math.round(v * 100) + ' %', hint: 'A glazed or oily clutch shudders as it bites, shaking the revs.' },
     { g: 'car', id: 'carMap', label: 'Engine speed comes from', def: 1, opts: [[0, 'The real engine'], [1, 'Virtual gears and road speed'], [2, 'The pedal, CVT-style']], hint: 'Virtual gears is how an EV would do it. CVT-style holds the revs where the pedal puts them while speed rises.' },
-    { g: 'car', id: 'carRemember', label: 'Adapter', def: 1, opts: [[1, 'Remember it'], [0, 'Ask each time']], hint: 'Remember it: Connect goes straight to the adapter you used last (where the browser can’t do that, the list shows only that adapter), and in Car mode Start audio connects it too. Either way, if the link drops it reconnects by itself.' },
+    { g: 'car', id: 'carRemember', label: 'Adapter', def: 1, opts: [[1, 'Remember it'], [0, 'Ask each time']], hint: 'Remember it: in Car mode Start audio opens the connection too, setting up takes about a second, and Chrome or Edge on a computer or Android can go straight to it without the list. iPhone browsers always show the list. Either way, if the link drops it reconnects by itself.' },
     { g: 'car', id: 'lookahead', label: 'Lag compensation', min: 0, max: 250, step: 10, def: 80, fmt: v => v + ' ms', hint: 'Predicts rpm and speed ahead from their trend, to cover the adapter\u2019s polling delay.' },
     { g: 'car', id: 'spdVol', label: 'Louder with road speed', min: 0, max: 12, step: 0.5, def: 0, fmt: v => v ? '+' + v + ' dB at 60 mph' : 'off', hint: 'Turns the synth up as you go faster, like a car stereo does, so the car’s own road and wind noise doesn’t bury it. Idle stays where it is.' },
     { g: 'car', id: 'simPedal', label: 'Simulated car pedal', min: 0, max: 100, step: 1, def: 0, fmt: v => v + ' %', hint: 'Simulated car only: a steady part throttle. Holding the big pedal button overrides it with however far across you press; at zero, letting go brakes.' },
@@ -1701,23 +1702,27 @@ class Gearbox {
 
   // ---- The adapter used last, so the next connect goes straight to it.
   const ADAPTER = 'ls-exhaust-synth-adapter';
+  // Going straight to a remembered adapter, with no list, only where browsers do it dependably (Chrome and Edge on
+  // computers and Android). iPhone browsers always show the list.
+  const DIRECT = !IOS && !!(navigator.bluetooth && navigator.bluetooth.getDevices);
   const savedAdapter = () => { try { return JSON.parse(localStorage.getItem(ADAPTER) || 'null'); } catch (e) { return null; } };
   function showAdapter() {
     const a = S.carRemember ? savedAdapter() : null;
-    $('carConnect').textContent = car.want && !car.sim ? 'Disconnect' : a && !car.fullList ? 'Connect ' + a.name : 'Connect adapter';
+    $('carConnect').textContent = car.want && !car.sim ? 'Disconnect' : a && DIRECT && car.known ? 'Connect ' + a.name : 'Connect adapter';
   }
   function rememberAdapter() {
     if (!S.carRemember || car.sim || !car.link || !car.elm) return;
-    const d = car.link.dev, o = Object.assign({ id: d && d.id, name: car.link.name }, car.elm.config());
+    const d = car.link.dev, o = Object.assign({ id: d && d.id, name: (d && d.name) || car.link.name }, car.elm.config());
     try { localStorage.setItem(ADAPTER, JSON.stringify(o)); } catch (e) {}
-    if (d && navigator.bluetooth && navigator.bluetooth.getDevices) car.known = d;
+    if (d && DIRECT) car.known = d;
   }
   function forgetAdapter() { try { localStorage.removeItem(ADAPTER); } catch (e) {} car.known = null; car.fullList = false; showAdapter(); }
   // Browsers that keep permission between visits hand the adapter back without the list. Others show a list of one.
   async function findKnown() {
     const a = savedAdapter();
-    if (!a || !navigator.bluetooth || !navigator.bluetooth.getDevices) return;
-    try { const ds = await navigator.bluetooth.getDevices(); car.known = ds.find(d => d.id === a.id) || ds.find(d => d.name === a.name) || null; } catch (e) {}
+    if (!a || !DIRECT) return;
+    try { const ds = await navigator.bluetooth.getDevices(); car.known = ds.find(d => d.id === a.id) || null; } catch (e) {}
+    showAdapter();
   }
 
   function carSample(pid, b, t) {
@@ -1757,15 +1762,16 @@ class Gearbox {
   async function carStart(simulated) {
     carStop();
     // must reach requestDevice without waiting on anything, or the browser no longer counts it as part of the tap
-    const a = !simulated && S.carRemember ? savedAdapter() : null, dev = a && !car.fullList ? car.known : null;
+    const a = !simulated && S.carRemember ? savedAdapter() : null, dev = a && DIRECT ? car.known : null;
     const link = simulated ? new SimLink(car.sim = new SimCar(), () => (pedal ? pedalAmt : S.simPedal / 100)) : new BleLink();
     car.link = link; car.want = true; car.drops = 0;
     if (!simulated) $('carConnect').textContent = 'Disconnect';
     const say = t => { carStatus(t); if (!simulated) carLog(t); };
     try {
       if (!simulated) carLog('—— Connecting. ' + browserName() + ' ——');
-      carStatus(simulated ? 'Starting the simulated car.' : dev ? 'Connecting to ' + a.name + '.' : a && !car.fullList ? 'Choose ' + a.name + ' in the Bluetooth list.' : 'Choose your adapter in the Bluetooth list.');
-      const pending = link.connect(say, { device: dev, name: a && !car.fullList ? a.name : '' });
+      carStatus(simulated ? 'Starting the simulated car.' : dev ? 'Connecting straight to ' + a.name + '.' : a ? 'Choose ' + a.name + ' in the Bluetooth list.' : 'Choose your adapter in the Bluetooth list.');
+      if (!simulated) carLog(dev ? 'Going straight to the remembered adapter (no list).' : 'Opening the Bluetooth list.');
+      const pending = link.connect(say, { device: dev });
       await pending;
       if (car.link !== link) return;
       car.fullList = false;
@@ -1786,10 +1792,9 @@ class Gearbox {
       const msg = e && e.message ? e.message : 'Could not connect (' + errText(e) + ').';
       if (!simulated) carLog('Connect failed: ' + msg);
       carStop();
-      if (dev) car.known = null;                             // couldn't reach it that way: use the list next time
-      if (e && e.cancelled && a) car.fullList = true;        // not in the one-adapter list: show everything next time
+      if (dev) car.known = null;                             // couldn't reach it that way: the list next time
       showAdapter();
-      carStatus(msg + (e && e.cancelled && a ? ' If ' + a.name + ' wasn’t in the list, tap Connect adapter to see every device.' : ''));
+      carStatus(dev ? 'Couldn’t reach ' + a.name + ' directly. Tap Connect adapter to choose it from the list.' : msg);
     }
   }
   // Readings stopped or the link dropped: keep trying until it's back or you tap Disconnect.
@@ -1891,7 +1896,10 @@ class Gearbox {
   addEventListener('scroll', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); }, { passive: true });
   addEventListener('resize', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(markJump); });
   $('dark').addEventListener('click', () => setDark(false));
-  $('carConnect').addEventListener('click', () => { if (car.want && !car.sim) { carStop(); carLog('Disconnected.'); carStatus('Not connected.'); } else { car.sim = null; carStart(false); } });
+  $('carConnect').addEventListener('click', () => {
+    if (car.want && !car.sim) { if (!car.live) car.known = null; carStop(); carLog('Disconnected.'); carStatus('Not connected.'); }
+    else { car.sim = null; carStart(false); }
+  });
   $('carSim').addEventListener('click', () => { if (car.want && car.sim) { carStop(); car.sim = null; carStatus('Not connected.'); } else carStart(true); });
   $('carLogBox').addEventListener('toggle', () => { if ($('carLogBox').open) showLog(); });
   $('carLogCopy').addEventListener('click', async () => {
