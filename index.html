@@ -996,10 +996,12 @@ class Elm {
       else if (txt.trim()) { this.late++; if (this.onLate) this.onLate(txt); }   // a reply to a request we gave up on: drop it
       const f = this.idlers; this.idlers = []; f.forEach(g => g());
     }
-    // a whole reply arrived but its ">" didn't: after a short wait, treat the reply as finished
+    // A whole data reply arrived but its ">" didn't: after a short wait, treat the reply as finished. Only for the
+    // readings while driving, and only for real data ("41..."): status lines such as SEARCHING... or BUS INIT come
+    // before a long, silent wait, and setup must always wait for the adapter's own ">".
     clearTimeout(this.grace);
-    if (this.wait && /\r\s*$/.test(this.buf) && this.buf.trim())
-      this.grace = setTimeout(() => { if (this.wait && /\r\s*$/.test(this.buf) && this.buf.trim()) { this.lost++; this.feed('>'); } }, 300);
+    const done = () => this.wait && this.wait.grace && /\r\s*$/.test(this.buf) && /41[0-9A-F]{2}/i.test(this.buf.replace(/\s/g, '')) && !/SEARCHING|BUS INIT|STOPPED/i.test(this.buf);
+    if (done()) this.grace = setTimeout(() => { if (done()) { this.lost++; this.feed('>'); } }, 300);
   }
   reset() { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } clearTimeout(this.grace); this.buf = ''; this.busy = false; this.idlers = []; this.settle = false; }
   idle(ms) {
@@ -1020,18 +1022,25 @@ class Elm {
     if (await this.idle(1200)) return true;
     return false;
   }
-  async cmd(c, ms) {
+  async cmd(c, ms, grace) {
     if (this.busy && !(await this.sync())) throw new Error('the adapter stopped answering');
     if (this.settle) { this.settle = false; await sleep(150); }   // let any stray reply after an interrupt arrive and be dropped
     return new Promise((ok, no) => {
       clearTimeout(this.grace);
       this.buf = '';
       this.busy = true;
-      this.wait = { ok, to: setTimeout(() => { this.wait = null; no(new Error('no reply to ' + c)); }, ms || 1500) };
+      this.wait = { ok, grace: !!grace, to: setTimeout(() => { this.wait = null; no(new Error('no reply to ' + c)); }, ms || 1500) };
       this.link.write(c + '\r').catch(e => { if (this.wait) { clearTimeout(this.wait.to); this.wait = null; } this.busy = false; no(e); });
     });
   }
   config() { return { proto: this.proto, suffix: this.suffix, pedalPid: this.pedalPid, multi: this.multi }; }
+  // After a dropout the adapter usually still has its settings and the car's protocol, so first see whether a
+  // reading comes straight back; only if not, reset it and search again, which takes a few seconds.
+  async quick() {
+    this.reset();
+    for (let i = 0; i < 2; i++) { const r = await this.cmd('010C' + this.suffix, 1500).catch(() => ''); if (obdBytes(r, '0C')) return true; }
+    return false;
+  }
   // known: what this adapter and car did last time (protocol, fast replies, pedal, two readings per request), so
   // setting up again after a dropout takes about a second instead of a full search.
   async init(log, known) {
@@ -1092,7 +1101,7 @@ class Poller {
       const pids = this.next(k++), t0 = performance.now();
       let txt = null;
       this.st.req++;
-      try { txt = await this.elm.cmd('01' + pids.join('') + this.elm.suffix, 1400); }
+      try { txt = await this.elm.cmd('01' + pids.join('') + this.elm.suffix, 1400, true); }
       catch (e) {
         if (!this.running) return;
         this.st.to++; fails++;
@@ -1816,7 +1825,7 @@ class Gearbox {
         const say = t => { carLog(t); carStatus(t + (i > 1 ? ' (attempt ' + i + ')' : '') + '.'); };
         if (!link.connected) await link.open(say);
         if (!here()) break;
-        await elm.init(say, elm.config());
+        if (!(await elm.quick())) { if (!here()) break; await elm.init(say, elm.config()); } else carLog('Adapter still set up; carrying on.');
         if (!here()) break;
         startPoll();
         const s = ((performance.now() - t0) / 1000).toFixed(1);
