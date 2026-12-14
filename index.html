@@ -251,6 +251,7 @@ class Dl {
 }
 
 let OVK = 1.0;
+const DRONE_K = 0.13, DRONE_2 = 0.65, DRONE_3 = 2;   // fitted to the Redeye pull
 class EngineDSP {
   constructor(sr) {
     this.sr = sr;
@@ -267,7 +268,9 @@ class EngineDSP {
       noise: 0.3, flutter: 0.5, whine: 1, rise: 2, wFloor: 0.04,
       // what made a real Hellcat recording sound alive (Sonniss engine-bay mic): each harmonic drifting on its own,
       // slow pitch wander, short echoes the harmonics sweep through, and the broadband rush of air under boost
-      shimmer: 1, wander: 1, refl: 0.6, rush: 1,
+      shimmer: 1, wander: 1, refl: 0.6, rush: 1, h2: 0,
+      // cabin drone at full throttle (2nd and 3rd engine orders), measured on a Hellcat Redeye
+      drone: 1,
       // one-shot drivetrain sounds: bump the counter to fire
       clunkN: 0, clunkAmp: 0, grindN: 0, grindAmp: 0, grindHz: 600,
       // slow analog drift in the engine: 0 is a machine, 1 is a tired old carburettor engine
@@ -503,6 +506,9 @@ class EngineDSP {
     const mach = 0.28 * Math.min(1.2, rpm0 / 6000) * Math.min(1.2, mapB / 1.4);
     const gLoop = Math.min(0.85, 0.15 + 0.7 * p.ring) * (1 - 1.5 * mach), gNorm = 1 - 0.5 * gLoop;
     const vibA = 0.05 * (0.35 + mapB) * (0.5 + rpmN);   // mount vibration follows torque and grows a little with speed
+    // Drone: at full throttle a big V8's cabin booms at the 2nd and 3rd engine orders (a Hellcat Redeye measures them
+    // within 8 dB of the firing note around 3000 rpm, but 30-50 dB down at idle), so it rises steeply with load.
+    const droneA = DRONE_K * p.drone * Math.pow(Math.min(1.2, ld0), 2) * (0.5 + rpmN);
     // ...except at idle: with the throttle shut the exhaust side is near atmospheric, so a cammed engine's blowdown
     // still leaves the valve choked and steep-fronted, and each firing cracks rather than thuds
     const idleB = Math.max(0, Math.min(1, 1 - (rpm0 - p.idle) / 1300)) * Math.max(0, 1 - ld0 / 0.3);
@@ -526,7 +532,7 @@ class EngineDSP {
     let amax = 1e-6;
     for (let k = 1; k <= K; k++) {
       let a = Math.pow(k, -roll);
-      if (k === 1) a *= p.fund; else if (k % 2) a *= p.asym;
+      if (k === 1) a *= p.fund; else if (k === 2) a *= Math.pow(10, p.h2 / 20); else if (k % 2) a *= p.asym;
       if (a > amax) amax = a;
       ampT[k] = a * Math.min(1, Math.max(0, (nyq - k * fb) / fade));
     }
@@ -718,7 +724,8 @@ class EngineDSP {
         this.fw += (intake + mech * 0.4 - this.fw) * aFw;
         // firing pulses shake the block; the mounts and body pass mostly the firing order and its first harmonics
         const fc = TAU * nc * cyc, vib = p.vib * vibA * (Math.sin(fc) + 0.15 * Math.sin(2 * fc + 0.6) + 0.05 * Math.sin(3 * fc + 1.7));
-        this.vibLp += (vib - this.vibLp) * aCab * 1.8;
+        const dr = droneA * (DRONE_2 * Math.sin(0.5 * fc + 0.3) + DRONE_3 * Math.sin(0.75 * fc + 1.1));
+        this.vibLp += (vib + dr - this.vibLp) * aCab * 1.8;
         let v = body * exG * 2.2 + this.vibLp * exG + this.fw * inG * 1.3 + road + fx * 0.25 + ck * 0.55;
         // Keep the cabin within about 8 dB of how loud the same engine is from behind the car. Some combinations
         // (very rounded pulses whose firing note lands on the 46 Hz body boom) otherwise turn the cabin into one
@@ -1387,6 +1394,7 @@ class Gearbox {
     { g: 'blower', id: 'flutter', label: 'Engine wobble', min: 0, max: 1.5, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'How much the engine’s pulses wobble the whine’s loudness and pitch, mostly once per engine cycle, which gives a slow warble rather than a buzz. 1 is what Hellcat recordings measure.' },
     { g: 'blower', id: 'gearTeeth', label: 'Gear or cog teeth', min: 16, max: 48, step: 1, def: 29, fmt: v => v },
     { g: 'blower', id: 'gear', label: 'Gear whine', min: 0, max: 1, step: 0.01, def: 0.05, fmt: v => v.toFixed(2) },
+    { g: 'blower', id: 'h2', label: 'Second harmonic', min: -12, max: 18, step: 0.5, def: 0, fmt: v => (v > 0 ? '+' : '') + v + ' dB', hint: 'Raises or lowers the whine’s second harmonic, an octave above its base tone. In Hellcat cabin recordings it sits only 6 to 7 dB under the base tone, which takes about +11 here.' },
     { g: 'blower', id: 'shimmer', label: 'Timbre drift', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Each whine harmonic drifts up and down on its own, a few dB, several times a second, so the tone’s colour keeps moving the way a real blower’s does. 1 matches a Hellcat engine-bay recording; 0 is a frozen, synthetic tone.' },
     { g: 'blower', id: 'wander', label: 'Pitch wander', min: 0, max: 3, step: 0.01, def: 1, fmt: v => (v * 0.6).toFixed(1) + ' %', hint: 'Slow random wander in the whine’s pitch, a few times a second. Real pulls measure 0.5 to 1.7 %.' },
     { g: 'blower', id: 'refl', label: 'Reflections', min: 0, max: 1, step: 0.01, def: 0.6, fmt: v => v.toFixed(2), hint: 'Short echoes off the hood, firewall and cabin, 1 to 4 ms. They stay put while the whine climbs, so its harmonics swell and fade through them, much like the exhaust’s pipe ring.' },
@@ -1423,6 +1431,7 @@ class Gearbox {
     { g: 'listen', id: 'near', label: 'Tailpipe low end', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Behind the car only: the low thump of the exhaust jet close to the tailpipes and through the ground, where most of the burble lives. Turn it down if your sub struggles.' },
     { g: 'listen', id: 'nearLp', label: 'Tailpipe thump tone', min: 80, max: 300, step: 1, def: 190, fmt: v => v + ' Hz', hint: 'Behind the car only: how high the close-up low end reaches. Lower is rounder, higher is punchier.' },
     { g: 'listen', id: 'shell', label: 'Pipe and floor rumble', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: low end that arrives through the hangers and floor rather than through the air.' },
+    { g: 'listen', id: 'drone', label: 'Full-throttle drone', min: 0, max: 2, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Cabin only: the boom a big V8 puts into the cabin at full throttle, at half and three quarters of the firing note. It rises steeply with throttle and is gone at idle. 1 matches a Hellcat Redeye; 0 is how it was before.' },
     { g: 'listen', id: 'boom', label: 'Cabin boom', min: 0, max: 1.5, step: 0.01, def: 1, fmt: v => v.toFixed(2), hint: 'Cabin only: the body’s low resonances that make a cabin drone, worst at idle. Playing through a real car’s speakers, the real cabin adds its own, so try about 0.3 there.' },
     { g: 'listen', id: 'vib', label: 'Engine vibration', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only: the firing beat that comes through the engine mounts and body, strongest under load.' },
     { g: 'listen', id: 'cabinNoise', label: 'Road and wind noise', min: 0, max: 1, step: 0.01, def: 0.5, fmt: v => v.toFixed(2), hint: 'Cabin only, scaled by road speed in Drive.' },
@@ -1453,9 +1462,9 @@ class Gearbox {
     'Mini R53, matched': { whine: 1, lobes: 3, ratio: 2.43, fund: 0.2, asym: 1, bright: 0.58, mismatch: 0.35, gearTeeth: 29, gear: 0.05, noise: 0.3, flutter: 0.4, size: 1, reso: 1, cabin: 0.29 },
     'Interceptor 6-71, replica': { whine: 2.5, lobes: 5, ratio: 3.25, fund: 0.04, asym: 0.09, bright: 1.07, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.02, reso: 1.16, wFloor: 0.6, rise: 2, cabin: 0.5 },
     'Interceptor, film': { whine: 2.5, lobes: 5, ratio: 3.7, fund: 0.21, asym: 0.49, bright: 0.77, mismatch: 0.35, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 0.5, size: 1.48, reso: 1.14, wFloor: 0.6, rise: 2, cabin: 0.5 },
-    'Hellcat 2.4 twin-screw': { whine: 1.2, lobes: 5, ratio: 2.35, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1 },
-    'Hellcat, smaller pulley': { whine: 1.2, lobes: 5, ratio: 3.11, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1 },
-    'Hellcat testing': { whine: 1.2, lobes: 5, ratio: 2.35, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, wFloor: 0.15, rise: 2, flutter: 1, gearTeeth: 29, gear: 0, shimmer: 0.61, wander: 0.58, refl: 0.9, rush: 1, noise: 0.3, size: 1, reso: 0.15, cabin: 0.5 },
+    'Hellcat 2.4 twin-screw': { whine: 1.2, lobes: 5, ratio: 2.35, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1, h2: 11 },
+    'Hellcat, smaller pulley': { whine: 1.2, lobes: 5, ratio: 3.11, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, gearTeeth: 29, gear: 0, noise: 0.3, flutter: 1, size: 1, reso: 0.15, wFloor: 0.15, rise: 2, cabin: 0.5, shimmer: 1, wander: 1, refl: 0.6, rush: 1, h2: 11 },
+    'Hellcat testing': { whine: 1.2, lobes: 5, ratio: 2.35, fund: 2.6, asym: 0.8, bright: 0.75, mismatch: 0.05, wFloor: 0.15, rise: 2, flutter: 1, gearTeeth: 29, gear: 0, shimmer: 0.61, wander: 0.58, refl: 0.9, rush: 1, noise: 0.3, size: 1, reso: 0.15, cabin: 0.5, h2: 11 },
     'No blower': { whine: 0, gear: 0, noise: 0 }
   };
   for (const k in BLOWER) BLOWER[k] = Object.assign({ wFloor: 0.04, rise: 2 }, BLOWER[k]);
@@ -1509,8 +1518,8 @@ class Gearbox {
   let ctx = null, send = null, master = null, lp = null, analyser = null, running = false, synthGain = null, refGain = null, refBuf = null, refSrc = null;
   const peaks = [];
   const FORMANTS = [[1150, 3, 2], [2400, 5, -3], [2900, 8, 7], [3400, 4, -7], [4300, 7, 6], [4900, 5, -5]];
-  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'boom', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
-    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor', 'shimmer', 'wander', 'refl', 'rush'];
+  const DSP_KEYS = ['engine', 'uel', 'spread', 'vib', 'pos', 'near', 'nearLp', 'mfBright', 'revBright', 'overrun', 'boom', 'drone', 'bark', 'barkTone', 'flow', 'breath', 'soft', 'softW', 'ring', 'ringTone', 'jit', 'chop', 'turbine', 'unsteady', 'idle', 'cam', 'cv', 'boost', 'intake', 'mech', 'primary', 'cross', 'pipe', 'muffler', 'rasp', 'turb', 'crackle',
+    'exhaust', 'shell', 'cabinNoise', 'lobes', 'asym', 'fund', 'mismatch', 'gearTeeth', 'gear', 'noise', 'flutter', 'whine', 'rise', 'wFloor', 'shimmer', 'wander', 'refl', 'rush', 'h2'];
   function dspParams() {
     const o = { view: S.view, ratio: effRatio(), rolloff: 3.4 - 2.4 * S.bright };
     for (const k of DSP_KEYS) o[k] = S[k];
