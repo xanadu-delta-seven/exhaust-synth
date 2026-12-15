@@ -828,7 +828,7 @@ class BleLink {
     log = log || (() => {}); opt = opt || {};
     if (opt.device) this.dev = opt.device;
     else {
-      if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, use Safari with the free beacio extension switched on, or the Bluefy browser; on a computer or Android, use Chrome.');
+      if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, use Safari with the free beacio extension switched on (just after Safari opens it can take a moment, so try again), or the Bluefy browser; on a computer or Android, use Chrome.');
       const pick = o => navigator.bluetooth.requestDevice(o);
       const blocked = e => e && (e.name === 'SecurityError' || e.name === 'NotAllowedError');
       const cancelled = () => { const x = new Error('No adapter chosen.'); x.cancelled = true; return x; };
@@ -853,7 +853,7 @@ class BleLink {
   // Open (or reopen) the link to the chosen adapter and find its serial channel.
   async open(log, tries, ms) {
     log = log || (() => {}); tries = tries || 3; ms = ms || 10000;
-    this.tx = null;
+    this.tx = null; this.stalled = false;
     // Opening the link can fail the first time on phones, so try a few times before giving up.
     let gatt = null, last = null;
     for (let i = 0; i < tries && !gatt; i++) {
@@ -893,14 +893,16 @@ class BleLink {
     try { for (const s of await within(gatt.getPrimaryServices(), 5000, 'Listing services')) { if (!tried.includes(s.uuid)) { tried.push(s.uuid); if (await use(s)) return; } } } catch (e) {}
     throw new Error('Connected to ' + this.name + ', but it has no serial service I recognise' + (tried.length ? ' (it offers ' + tried.map(u => u.slice(4, 8)).join(', ') + ')' : '') + '. It may not be an ELM327-type adapter.');
   }
+  // A send that never completes means the link has frozen (iOS can take 10-20 s to notice and report the drop), so
+  // give up on it after a second and say so; whoever is waiting can then restart the link straight away.
   async write(str) {
     const bytes = new TextEncoder().encode(str), t = this.tx;
     if (!t) throw new Error('not connected');
     for (let i = 0; i < bytes.length; i += 20) {
       const chunk = bytes.slice(i, i + 20);
-      if (t.properties.writeWithoutResponse && t.writeValueWithoutResponse) await t.writeValueWithoutResponse(chunk);
-      else if (t.writeValueWithResponse) await t.writeValueWithResponse(chunk);
-      else await t.writeValue(chunk);
+      const w = t.properties.writeWithoutResponse && t.writeValueWithoutResponse ? t.writeValueWithoutResponse(chunk) : t.writeValueWithResponse ? t.writeValueWithResponse(chunk) : t.writeValue(chunk);
+      try { await within(w, 1000, 'Sending'); }
+      catch (e) { if (/Sending/.test(errText(e))) { this.stalled = true; const x = new Error('the Bluetooth link froze'); x.stalled = true; throw x; } throw e; }
     }
   }
   close() { this.tx = null; try { if (this.dev && this.dev.gatt.connected) this.dev.gatt.disconnect(); } catch (e) {} }
@@ -1062,7 +1064,10 @@ class Elm {
     log('Finding the car’s protocol');
     let r = await this.cmd('0100', 10000).catch(() => '');
     if (!obdBytes(r, '00') && proto) { await this.cmd('ATSP0').catch(() => ''); r = await this.cmd('0100', 10000).catch(() => ''); }
-    if (!obdBytes(r, '00')) throw new Error('The adapter could not talk to the car. Is the ignition on?');
+    if (!obdBytes(r, '00')) {
+      const said = String(r || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      const x = new Error('The adapter could not talk to the car' + (said ? ' (it said: ' + said + ')' : '') + '. Is the ignition on?'); x.carOff = true; throw x;
+    }
     const dp = /A?([1-9A-C])\s*$/.exec(String(await this.cmd('ATDPN').catch(() => '')).trim().toUpperCase());
     this.proto = dp ? dp[1] : '';
     if (known && known.pedalPid) {
@@ -1113,6 +1118,7 @@ class Poller {
         if (!this.running) return;
         this.st.to++; fails++;
         if (!this.elm.link.connected) return this.trouble('the Bluetooth link dropped');
+        if (this.elm.link.stalled) return this.trouble('the Bluetooth link froze');
       }
       if (!this.running) return;
       if (txt != null) {
@@ -1826,7 +1832,7 @@ class Gearbox {
     for (let i = 1; here(); i++) {
       car.tries = i;
       try {
-        if (i > 1 && link.connected) {                        // setting up again didn't help: restart the Bluetooth link too
+        if (((i > 1 && !car.carOff) || link.stalled) && link.connected) {   // frozen, or setting up again didn't help: restart the link (not when it's just the car that's off)
           carLog('Restarting the Bluetooth link');
           link.onClose = null; link.close(); await sleep(400);
           link.onClose = () => carRecover('the Bluetooth link dropped');
@@ -1843,10 +1849,11 @@ class Gearbox {
         break;
       } catch (e) {
         carLog('Try ' + i + ' failed: ' + errText(e));
-        if (here()) await sleep(Math.min(4000, 500 * i));
+        if (e && e.carOff) { car.carOff = true; carStatus('The car isn’t answering the adapter. Ignition off? Trying again every 10 s.'); }
+        if (here()) await sleep(e && e.carOff ? 10000 : Math.min(4000, 500 * i));
       }
     }
-    car.recovering = false; car.tries = 0;
+    car.recovering = false; car.tries = 0; car.carOff = false;
   }
   // How the link is doing, for the panel, the dark screen and the jump bar.
   function carHealth(now) {
@@ -1854,11 +1861,12 @@ class Gearbox {
     while (car.stamps.length && now - car.stamps[0] > 2000) car.stamps.shift();
     const span = Math.min(2, (now - car.t0) / 1000), rate = span > 0.5 ? car.stamps.length / span : 0;
     car.rate = rate;
+    if (car.recovering && car.carOff) return { lv: 'bad', txt: 'The car isn’t answering the adapter. Ignition off? Trying again every 10 s.', short: 'car not answering' };
     if (car.recovering) return { lv: 'bad', txt: (car.link && !car.link.connected ? 'Adapter dropped out. Reconnecting' : 'Adapter stopped answering. Setting it up again') + (car.tries > 1 ? ', try ' + car.tries : '') + '. The sound eases to idle until it’s back.', short: 'reconnecting' };
     if (!car.live) return null;
     const age = (now - car.lastOk) / 1000, rt = car.poller ? car.poller.rtAvg : 0;
     while (car.gaps.length && now - car.gaps[0] > 15000) car.gaps.shift();
-    if (age > 1.2) return { lv: 'bad', txt: 'No readings for ' + age.toFixed(1) + ' s.' + (age > 2 ? ' The sound is easing to idle until they return.' : ''), short: 'no readings' };
+    if (age > 1.2) return { lv: 'bad', txt: 'No readings for ' + age.toFixed(1) + ' s.' + (age > 3 ? ' The sound is easing to idle until they return.' : ''), short: 'no readings' };
     const tail = (span >= 1 ? ' ' + rate.toFixed(1) + ' readings a second' + (rt ? ', replies in ' + Math.round(rt) + ' ms' : '') + '.' : '') + (car.drops ? ' Dropouts this drive: ' + car.drops + '.' : '');
     if (car.gaps.length) return { lv: 'slow', txt: 'Link patchy: ' + car.gaps.length + (car.gaps.length > 1 ? ' gaps' : ' gap') + ' of over a second in the last 15 s.' + tail, short: 'link patchy' };
     if (span > 1.5 && (rate < 4 || rt > 250)) return { lv: 'slow', txt: 'Link slow:' + tail + ' The sound will lag.', short: 'link slow' };
@@ -1870,6 +1878,7 @@ class Gearbox {
     el.hidden = !h; if (h && el.textContent !== h.txt) el.textContent = h.txt;
     el.dataset.lv = lv; $('jumpCar').dataset.lv = lv; $('dark').dataset.lv = lv;
     car.health = h;
+    if (car.want && car.live && !car.recovering && !car.sim && now - car.lastOk > 4000) carRecover('no readings for ' + ((now - car.lastOk) / 1000).toFixed(1) + ' s');
     // a summary line in the log every 20 s while connected
     if (car.live && !car.recovering && car.poller && now - car.logT > 20000) {
       const s = car.poller.take(), secs = (now - car.logT) / 1000;
@@ -1928,7 +1937,16 @@ class Gearbox {
   });
   $('carLogClear').addEventListener('click', () => { carLines = []; try { localStorage.removeItem(CARLOG); } catch (e) {} showLog(); });
   $('c-carRemember').addEventListener('change', () => { if (!S.carRemember) forgetAdapter(); else showAdapter(); });
-  showAdapter(); findKnown();
+  // A connected adapter stops advertising, so it won't appear in the list. Let it go when the page closes, and free
+  // any connection an earlier visit left open (the beacio extension can keep one after the page is gone).
+  addEventListener('pagehide', () => { if (car.link && !car.sim) { car.link.onClose = null; car.link.close(); } });
+  async function freeLeftovers() {
+    try {
+      if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+      for (const d of await navigator.bluetooth.getDevices()) if (d.gatt && d.gatt.connected && !(car.link && car.link.dev === d)) { d.gatt.disconnect(); carLog('Released a Bluetooth connection an earlier visit left open (' + (d.name || 'adapter') + ').'); }
+    } catch (e) {}
+  }
+  showAdapter(); freeLeftovers().then(findKnown);
   // Engine speed and load for the synth, from the car's numbers.
   const VG = [45, 75, 105, 140, 175, 215];          // virtual gears: road speed (km/h) at the limiter in each gear
   function carTargets(dt) {
@@ -2122,9 +2140,9 @@ class Gearbox {
       if (car.live) { const c = carTargets(dt); rpm = c.rpm; load = c.load; carGear = c.gear; }   // no synthetic road noise: the car makes its own
       else { rpm = S.idle; load = 0; carGear = '\u2013'; }
       const now = performance.now();
-      // Readings missing: hold the last ones for 2 s (most gaps are shorter), then ease towards idle rather than
+      // Readings missing: hold the last ones for 3 s (most gaps, dropouts included, are shorter), then ease towards idle rather than
       // droning on one note. When they come back the sound returns quickly.
-      const gone = car.want && (car.recovering || (car.live && now - car.lastOk > 2000)) ? 1 : 0;
+      const gone = car.want && (car.recovering || (car.live && now - car.lastOk > 3000)) ? 1 : 0;
       car.stale += (gone - car.stale) * Math.min(1, dt / (gone ? 1.5 : 0.25));
       if (car.live && car.stale > 0.002) { rpm += (S.idle - rpm) * car.stale; load *= 1 - car.stale; }
       if (now - car.hT > 250) { car.hT = now; showHealth(now); }
