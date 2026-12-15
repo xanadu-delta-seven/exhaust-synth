@@ -1772,7 +1772,7 @@ class Gearbox {
     car.want = false;
     if (car.poller) car.poller.stop();
     if (car.link) { car.link.onClose = null; car.link.close(); }
-    Object.assign(car, { link: null, elm: null, poller: null, live: false, recovering: false, tries: 0, rpmT: 0, kmhT: 0, rpmV: 0, kmhV: 0, pmin: 18, pmax: 0, ped: 0, stale: 0 });
+    Object.assign(car, { link: null, elm: null, poller: null, live: false, recovering: false, tries: 0, carOff: false, offSince: 0, rpmT: 0, kmhT: 0, rpmV: 0, kmhV: 0, pmin: 18, pmax: 0, ped: 0, stale: 0 });
     try { if (car.lock) car.lock.release(); } catch (e) {} car.lock = null;
     showAdapter(); $('carSim').textContent = 'Simulated car';
   }
@@ -1849,11 +1849,24 @@ class Gearbox {
         break;
       } catch (e) {
         carLog('Try ' + i + ' failed: ' + errText(e));
-        if (e && e.carOff) { car.carOff = true; carStatus('The car isn’t answering the adapter. Ignition off? Trying again every 10 s.'); }
+        if (e && e.carOff) {
+          car.carOff = true; if (!car.offSince) car.offSince = performance.now();
+          carStatus('The car isn’t answering the adapter. Ignition off? Trying again every 10 s.');
+        }
+        // Don't keep at it forever: OBD requests can wake a parked car's electronics, and the page keeps the phone's
+        // screen on. Stop after 2 minutes of the car not answering, or 5 minutes of not getting back at all.
+        const offFor = car.offSince ? (performance.now() - car.offSince) / 1000 : 0, failFor = (performance.now() - t0) / 1000;
+        if (offFor > 120 || failFor > 300) {
+          carLog(offFor > 120 ? 'Stopped asking: the car hasn’t answered for ' + Math.round(offFor / 60) + ' min. Tap Connect adapter when you start it.'
+            : 'Stopped trying: couldn’t get the adapter back for ' + Math.round(failFor / 60) + ' min. Tap Connect adapter to try again.');
+          carStop();
+          carStatus(offFor > 120 ? 'Car off: tap Connect adapter when you start it.' : 'Couldn’t reconnect for ' + Math.round(failFor / 60) + ' minutes, so it stopped trying. Tap Connect adapter to try again.');
+          break;
+        }
         if (here()) await sleep(e && e.carOff ? 10000 : Math.min(4000, 500 * i));
       }
     }
-    car.recovering = false; car.tries = 0; car.carOff = false;
+    car.recovering = false; car.tries = 0; car.carOff = false; car.offSince = 0;
   }
   // How the link is doing, for the panel, the dark screen and the jump bar.
   function carHealth(now) {
